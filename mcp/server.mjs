@@ -162,7 +162,15 @@ const HOST = process.env.HOST ?? '127.0.0.1' // 0.0.0.0 for containerized runs
 // first atlas name that contains the text ("UK" was Ukraine, "Niger" was
 // Nigeria; "Turkey", "USA" and "Czech Republic" were unknown). atlas_stats
 // names the three editions.
-const VERSION = '1.2.0'
+// 1.2.1 (26 December 2026): the search says what it reads. It has always read
+// a route's one-line highlight beside its name, cities, train, operator and
+// countries, and the description did not say so: "glacier" finds the Empire
+// Builder, whose highlight names Glacier National Park, with nothing in the
+// answer to show why. The description now names the highlight, and a route
+// found through its highlight alone carries it in the answer. Seen in the
+// test of the connector in Claude before the directory submission: Claude
+// pointed at it.
+const VERSION = '1.2.1'
 
 // ---- protocol revisions ----------------------------------------------------
 
@@ -258,6 +266,17 @@ const CATEGORY_KEYS = Object.keys(DATA.categories)
 const CATEGORY_PHRASE =
   CATEGORY_KEYS.length > 1 ? `${CATEGORY_KEYS.slice(0, -1).join(', ')} and ${CATEGORY_KEYS[CATEGORY_KEYS.length - 1]}` : String(CATEGORY_KEYS[0])
 
+/** The same without the highlight: what the answer itself shows of a route (1.2.1 tells the two apart). */
+const SHOWN = new Map()
+const shownHaystack = (r) => {
+  let hay = SHOWN.get(r.id)
+  if (hay === undefined) {
+    hay = norm([r.name, r.from, r.to, r.train, r.operator, r.countries.map((c) => c.name).join(' ')].join(' '))
+    SHOWN.set(r.id, hay)
+  }
+  return hay
+}
+
 /** What a free-text search reads of a route in English, as it always did: a word of the query may sit anywhere in it. */
 const HAY = new Map()
 const routeHaystack = (r) => {
@@ -297,13 +316,14 @@ const localSide = (r) => {
   return side
 }
 const inSide = (side, word) => (isCjk(word) ? side.cjk.some((t) => t.includes(word)) : side.words.has(word))
-/** True when one word of the query fits the route: anywhere in its English text, or as a German or Japanese name. */
-const tokenFits = (r, token, withNames) => {
-  if (routeHaystack(r).includes(token)) return true
+/** True when one word of the query is a German or Japanese name of the route's places or countries (or, asked for, of the route). */
+const localFits = (r, token, withNames) => {
   const side = localSide(r)
   const parts = isCjk(token) ? [token] : wordsOf(token)
   return parts.length > 0 && parts.every((w) => inSide(side.places, w) || (withNames && inSide(side.names, w)))
 }
+/** True when one word of the query fits the route: anywhere in its English text, or as a German or Japanese name. */
+const tokenFits = (r, token, withNames) => routeHaystack(r).includes(token) || localFits(r, token, withNames)
 
 /** Compact route view for list results (full detail lives in get_route), in the language asked for. */
 const brief = (r, lang = 'en') => ({
@@ -500,12 +520,13 @@ function buildServer() {
       title: 'Search train routes',
       description:
         'Free-text search over every route in the World Train Map atlas: matches route name, cities, train name, ' +
-        'operator and countries, in English, German or Japanese, with optional category and country filters. ' +
-        'Accent-insensitive; every word of the query must match. Returns compact per-route facts with id and ' +
-        'worldtrainmap.com URL, sorted by renown with route-name matches first; with no query it lists the whole ' +
-        'atlas by renown.',
+        'operator, countries and the one-line highlight of a route, with names also read in German or Japanese, ' +
+        'and with optional category and country filters. Accent-insensitive; every word of the query must match. ' +
+        'Returns compact per-route facts with id and worldtrainmap.com URL, sorted by renown with route-name ' +
+        'matches first; a route found through its highlight alone carries that highlight. With no query it lists ' +
+        'the whole atlas by renown.',
       inputSchema: {
-        query: z.string().optional().describe('Free text matched against name, cities, train, operator and countries, e.g. "glacier", "Tokyo", "München", "Amtrak". Without it, all routes are listed by renown.'),
+        query: z.string().optional().describe('Free text matched against name, cities, train, operator, countries and highlight, e.g. "glacier", "Tokyo", "München", "Amtrak". Without it, all routes are listed by renown.'),
         category: z.enum(CATEGORY_KEYS).optional().describe('Only routes in this category.'),
         country: z.string().optional().describe('Only routes crossing this country: its name in English, German or Japanese, or its 2-letter ISO code ("Switzerland", "Schweiz", "スイス" or "CH").'),
         limit: z.number().int().optional().describe('Max routes returned. Default 10, max 50.'),
@@ -530,6 +551,17 @@ function buildServer() {
         routes = byName ? routes.filter((r) => tokens.every((t) => tokenFits(r, t, true))) : found
         const onName = (r) => norm(r.name).includes(qn) || (byName && localSide(r).nameText.includes(qn))
         routes = [...routes].sort((a, b) => (onName(a) ? 0 : 1) - (onName(b) ? 0 : 1) || byFame(a, b))
+        // Since 1.2.1: a route no word of whose shown facts explains the match was found through its highlight, and says so.
+        const seen = (r, t) => shownHaystack(r).includes(t) || localFits(r, t, byName)
+        const n = clamp(limit, 1, 50, 10)
+        return reply(
+          {
+            matches: routes.length,
+            showing: Math.min(n, routes.length),
+            routes: routes.slice(0, n).map((r) => (r.highlight && !tokens.every((t) => seen(r, t)) ? { ...brief(r, lang), highlight: r.highlight } : brief(r, lang))),
+          },
+          lang,
+        )
       } else {
         routes = [...routes].sort(byFame)
       }

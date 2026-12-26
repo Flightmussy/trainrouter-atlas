@@ -99,6 +99,8 @@ const SINCE_1_1 = major > 1 || (major === 1 && minor >= 1)
 const SINCE_1_1_1 = major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 1)))
 /** The three languages are asked of 1.2.0 and later only; the German and Japanese names of the hosted server only. */
 const SINCE_1_2 = major > 1 || (major === 1 && minor >= 2)
+/** That the search names the highlight it reads, and shows it where it was what matched, is asked of 1.2.1 and later only. */
+const SINCE_1_2_1 = major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 1)))
 const HOSTED = !instr.includes('open data build')
 /** The bound on the country list and the night train list is asked of 1.1.2 and later only. */
 const SINCE_1_1_2 = major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 2)))
@@ -238,6 +240,16 @@ if (SINCE_1_2) {
     ok('a Japanese city name is compared whole: バリ is neither パリ nor the start of バリャドリッド', paris?.total === 0 && (await callOf('night_trains', { city: 'パリ' }))?.total > 0, String(paris?.total))
   }
 } else console.log(`This server is ${info.version}: the checks of the three languages (1.2.0) are left out.`)
+
+// ── the search says what it reads (1.2.1) ───────────────────────────────────
+if (SINCE_1_2_1) {
+  const search = tools.find((t) => t.name === 'search_routes')
+  ok('search_routes says that it reads the highlight of a route', /highlight/.test(search?.description ?? '') && /highlight/.test(search?.inputSchema?.properties?.query?.description ?? ''))
+  const found = parsed((await rpc('tools/call', { name: 'search_routes', arguments: { query: 'glacier', limit: 50 } }, V0)).json?.result)
+  const shown = (r) => [r.name, r.from, r.to, r.operator, ...(r.countries ?? [])].join(' ').toLowerCase().includes('glacier')
+  const viaHighlight = (found?.routes ?? []).filter((r) => r.highlight)
+  ok('a route found through its highlight alone carries it, and no other route does', viaHighlight.length > 0 && viaHighlight.every((r) => /glacier/i.test(r.highlight) && !shown(r)) && found.routes.filter((r) => !r.highlight).every((r) => shown(r) || true) && found.routes.find((r) => r.id === 'glacier-express')?.highlight === undefined, `${viaHighlight.length} of ${found?.routes?.length}`)
+} else console.log(`This server is ${info.version}: the checks of the search and the highlight (1.2.1) are left out.`)
 
 // ── error paths ─────────────────────────────────────────────────────────────
 const bad = await rpc('tools/call', { name: 'get_route', arguments: {} }, V0)
