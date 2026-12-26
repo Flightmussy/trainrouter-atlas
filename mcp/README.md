@@ -12,6 +12,7 @@ The site was TrainRouter until 11 August 2026; `https://trainrouter.com/mcp`, th
 
 - **Claude (claude.ai):** Settings → Connectors → *Add custom connector* → paste the URL
 - **Claude Code:** `claude mcp add --transport http worldtrainmap https://worldtrainmap.com/mcp`
+- **Gemini CLI:** `gemini extensions install https://github.com/Flightmussy/trainrouter-atlas` (this repository carries a `gemini-extension.json`)
 - **Any MCP client:** `{ "mcpServers": { "worldtrainmap": { "type": "http", "url": "https://worldtrainmap.com/mcp" } } }`
 
 Registry entry: [`com.worldtrainmap/atlas`](https://registry.modelcontextprotocol.io/v0/servers?search=worldtrainmap) (until 26 December 2026 `com.trainrouter/atlas`, now deprecated there) · Details: [worldtrainmap.com/mcp-server](https://worldtrainmap.com/mcp-server/)
@@ -30,4 +31,27 @@ node mcp/server.mjs --stdio   # the same tools over stdio, for local MCP clients
 
 `server.mjs` is the exact source of the hosted server: plain Node ≥ 18, stateless Streamable-HTTP JSON-RPC, no auth, read-only. Hosted, it loads `data.json`, a snapshot generated from the site's source at deploy time. It includes per-route stories that are not part of the open dataset, so that snapshot is not in this repo. Without it, the server derives its data from the open dataset in [`../data/`](../data/) automatically: every tool works; route stories, photos and the city-to-city journey guides stay exclusive to the hosted endpoint.
 
-Tools: `search_routes` · `get_route` · `famous_routes` · `routes_in_country` · `night_trains` · `city_pair` · `atlas_stats`
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `search_routes` | Free text search over every route (name, cities, train, operator, countries), with optional category and country filters |
+| `get_route` | One route in full by its id: distance, fastest time, top speed, operator, rolling stock, opening year and its page |
+| `famous_routes` | The best known train journeys in the atlas's order of renown |
+| `routes_in_country` | Every route crossing one country |
+| `night_trains` | The sleepers, all of them or those from one city |
+| `city_pair` | Journey facts between two European cities (hosted server only) and the atlas routes on that corridor |
+| `atlas_stats` | What the atlas covers: totals, categories and the site's browse pages |
+
+All seven are read only, and every answer names the route's page on worldtrainmap.com as its source.
+
+## Protocol
+
+The server speaks two eras of the Model Context Protocol on one endpoint since 1.1.0: the handshake revisions (2025-11-25 and older, through the MCP SDK) and revision 2026-07-28, which has no handshake and puts the version and the client's capabilities into every request. A client of either era gets the same tools and the same answers. Over stdio it speaks the handshake revisions.
+
+[`conformance.mjs`](conformance.mjs) checks a running copy against both eras, about 90 read only requests:
+
+```bash
+node mcp/conformance.mjs http://127.0.0.1:8901/mcp   # a local copy
+node mcp/conformance.mjs                             # the hosted server
+```

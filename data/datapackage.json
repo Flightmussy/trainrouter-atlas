@@ -1,0 +1,209 @@
+{
+  "name": "world-train-map-atlas",
+  "title": "World Train Map Atlas: the world's passenger train routes",
+  "description": "The passenger train routes of World Train Map (worldtrainmap.com) as open data: one record per route with its termini, category, operator, rolling stock, length, top speed, published journey time, opening year, the countries crossed in travel order, a one line description and a renown rank, plus its line. Figures are approximate published values, not live timetables.",
+  "homepage": "https://worldtrainmap.com/dataset/",
+  "id": "https://doi.org/10.5281/zenodo.21322030",
+  "licenses": [
+    {
+      "name": "CC-BY-4.0",
+      "title": "Creative Commons Attribution 4.0 International",
+      "path": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    {
+      "name": "ODbL-1.0",
+      "title": "Open Data Commons Open Database License 1.0",
+      "path": "https://opendatacommons.org/licenses/odbl/1-0/"
+    }
+  ],
+  "contributors": [
+    {
+      "title": "Mr. Flightmussy",
+      "role": "author",
+      "path": "https://studioflightmussy.com"
+    }
+  ],
+  "sources": [
+    {
+      "title": "World Train Map",
+      "path": "https://worldtrainmap.com"
+    },
+    {
+      "title": "OpenStreetMap (the route lines; a few distance and top speed figures)",
+      "path": "https://www.openstreetmap.org/copyright"
+    }
+  ],
+  "keywords": [
+    "railways",
+    "trains",
+    "train routes",
+    "rail transport",
+    "high-speed rail",
+    "night trains",
+    "GeoJSON",
+    "OpenStreetMap",
+    "open data"
+  ],
+  "resources": [
+    {
+      "name": "routes-csv",
+      "path": "routes.csv",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "bytes": 561166,
+      "hash": "sha256:5d812a57db15bc56bc7797e523f441e5c3c94376064aac48225ddff23f11d847",
+      "description": "One row per route (1,602 rows), every fact, no geometry.",
+      "licenses": [
+        {
+          "name": "CC-BY-4.0",
+          "title": "Creative Commons Attribution 4.0 International",
+          "path": "https://creativecommons.org/licenses/by/4.0/"
+        }
+      ],
+      "schema": {
+        "fields": [
+          {
+            "name": "id",
+            "type": "string",
+            "description": "Stable slug of the route, for example glacier-express. The key of the table, and the last part of the route page address.",
+            "constraints": {
+              "required": true,
+              "unique": true
+            }
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "description": "Route or service name."
+          },
+          {
+            "name": "from",
+            "type": "string",
+            "description": "Terminus city at one end."
+          },
+          {
+            "name": "to",
+            "type": "string",
+            "description": "Terminus city at the other end."
+          },
+          {
+            "name": "category",
+            "type": "string",
+            "description": "One of high-speed, classic, night, scenic, heritage, mountain, luxury.",
+            "constraints": {
+              "enum": [
+                "high-speed",
+                "classic",
+                "night",
+                "scenic",
+                "heritage",
+                "mountain",
+                "luxury"
+              ]
+            }
+          },
+          {
+            "name": "train",
+            "type": "string",
+            "description": "Rolling stock, for example e320 · Class 374."
+          },
+          {
+            "name": "operator",
+            "type": "string",
+            "description": "Operating company."
+          },
+          {
+            "name": "distance_km",
+            "type": "number",
+            "description": "Route length in kilometres."
+          },
+          {
+            "name": "top_speed_kmh",
+            "type": "number",
+            "description": "Service top speed in km/h, where a credible figure exists; empty otherwise."
+          },
+          {
+            "name": "duration",
+            "type": "string",
+            "description": "Published journey time, for example 2 h 16 min."
+          },
+          {
+            "name": "opened",
+            "type": "integer",
+            "description": "Year the line or service entered service."
+          },
+          {
+            "name": "pax_per_year",
+            "type": "number",
+            "description": "Approximate annual ridership, where a figure is published (rare); empty otherwise."
+          },
+          {
+            "name": "countries_iso",
+            "type": "string",
+            "description": "ISO 3166-1 alpha-2 codes of the countries crossed, separated by |, in travel order. In routes.json the countries are objects with code and name instead, and this field is absent."
+          },
+          {
+            "name": "countries",
+            "type": "string",
+            "description": "Names of the countries crossed, separated by |, in travel order."
+          },
+          {
+            "name": "highlight",
+            "type": "string",
+            "description": "One line on what makes the route notable."
+          },
+          {
+            "name": "fame_rank",
+            "type": "integer",
+            "description": "Renown rank in the atlas, 1 is the most famous."
+          },
+          {
+            "name": "url",
+            "type": "string",
+            "description": "The route's page on worldtrainmap.com.",
+            "format": "uri"
+          }
+        ],
+        "primaryKey": "id",
+        "missingValues": [
+          ""
+        ]
+      }
+    },
+    {
+      "name": "routes-json",
+      "path": "routes.json",
+      "format": "json",
+      "mediatype": "application/json",
+      "encoding": "utf-8",
+      "bytes": 1046388,
+      "hash": "sha256:cccdbc0f3da63a46b65534ac62122a3b6f35f546be6a7c701b3eb59e84031f47",
+      "description": "The same records as an array of objects. The countries are objects with code and name, in travel order; every other field is as in routes.csv.",
+      "licenses": [
+        {
+          "name": "CC-BY-4.0",
+          "title": "Creative Commons Attribution 4.0 International",
+          "path": "https://creativecommons.org/licenses/by/4.0/"
+        }
+      ]
+    },
+    {
+      "name": "routes-geojson",
+      "path": "routes.geojson",
+      "format": "geojson",
+      "mediatype": "application/geo+json",
+      "encoding": "utf-8",
+      "bytes": 8702557,
+      "hash": "sha256:32057ad30224698ed86fc99a55295a0b59bff15df84bbf9b25e17bf1f8ea6c75",
+      "description": "A LineString per route (longitude, latitude) with every fact as a property, plus geometry_source (osm_relation, osm_map_matched or null), osm_relations (the ids of the OpenStreetMap relations a line was drawn from, separated by |) and geometry_licence. The lines are derived from OpenStreetMap: credit © OpenStreetMap contributors.",
+      "licenses": [
+        {
+          "name": "ODbL-1.0",
+          "title": "Open Data Commons Open Database License 1.0",
+          "path": "https://opendatacommons.org/licenses/odbl/1-0/"
+        }
+      ]
+    }
+  ]
+}

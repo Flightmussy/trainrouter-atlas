@@ -130,4 +130,5 @@ The files are generated from the atlas source by the site's exporter, which writ
 
 ## Also in this repo
 
+- [`data/datapackage.json`](data/datapackage.json): the three files described for a machine (size and SHA-256 of each, its licence, every column with its type and meaning), written by the same exporter as the files.
 - [`mcp/`](mcp/): source of the World Train Map MCP server (live at `https://worldtrainmap.com/mcp`, listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io) as `com.worldtrainmap/atlas`), which serves the atlas as tools for Claude and other MCP clients. It is deployed from the site's own atlas rather than from `data/`, and it serves facts only, no geometry. Its `atlas_stats` tool reports exactly what it is serving.

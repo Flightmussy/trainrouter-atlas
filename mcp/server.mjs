@@ -14,12 +14,56 @@
  * there it derives a snapshot from ../data/routes.json instead, and
  * `node server.mjs --stdio` serves the same tools over stdio for local MCP
  * clients and sandboxed inspection (e.g. Glama).
- * Node ≥ 18 (VPS runs 18.19) — avoid newer stdlib niceties here.
+ * Node ≥ 18 — avoid newer stdlib niceties here (the public copy promises 18).
+ *
+ * TWO ERAS ON ONE ENDPOINT (since 1.1.0, 26 December 2026).
+ *
+ * The handshake revisions (2025-11-25 and older) are the SDK's: a client opens
+ * with `initialize`, and every such request takes the path it took before
+ * 1.1.0, untouched.
+ *
+ * Revision 2026-07-28 has no handshake and no session: every request names its
+ * version and the client's capabilities in `params._meta`, HTTP mirrors the
+ * version, the method and the tool's name into headers, a client may ask
+ * `server/discover` first, and every result says `resultType`. SDK 1.32 does
+ * not speak it and answered such a request with HTTP 400 and a message the
+ * newer clients do not know, so they fell back to `initialize` (the numbers
+ * are in press/mcp-revision-2026-12-26/README.md). The few rules a stateless,
+ * read only, tools only server has to follow are written out here instead.
+ * Read on modelcontextprotocol.io on 26 December 2026: Key Changes, Versioning
+ * and Compatibility, Streamable HTTP, Discovery, Caching, Tools, and the base
+ * protocol's `_meta` and error codes.
+ *   - A request carries `_meta["io.modelcontextprotocol/protocolVersion"]` and
+ *     `["io.modelcontextprotocol/clientCapabilities"]`; one that lacks either
+ *     is refused with -32602 (HTTP 400).
+ *   - The header MCP-Protocol-Version must equal the version in `_meta`,
+ *     Mcp-Method the method, and for tools/call Mcp-Name the tool's name
+ *     (plain, or `=?base64?...?=`); a missing or differing header is refused
+ *     with HeaderMismatch, -32020 (HTTP 400).
+ *   - A version this server does not speak: UnsupportedProtocolVersion,
+ *     -32022 (HTTP 400), whose `data` lists the versions it does speak. That
+ *     body is what tells a client of both eras that this server is of both.
+ *   - `server/discover` is answered: the versions, the capabilities, the
+ *     instructions.
+ *   - A method this revision does not have (`ping`, `initialize`) or this
+ *     server does not offer: -32601 with HTTP 404.
+ *   - Every result carries `resultType: "complete"` and the server's name and
+ *     version in `_meta`; `server/discover` and `tools/list` carry the caching
+ *     hints `ttlMs` and `cacheScope`.
+ * The tools are not written twice: a `tools/call` of 2026-07-28 is put to the
+ * same SDK server inside this process (viaSdk), so both eras get the same
+ * validation and the same content.
+ * stdio (--stdio) stays the SDK's and speaks the handshake revisions only: a
+ * client of both eras probes with `server/discover`, is told "Method not
+ * found" and falls back to `initialize`, which is what the specification's
+ * stdio page expects of a server of the older era.
  */
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 
 /**
@@ -57,7 +101,17 @@ function fromOpenDataset() {
       countries: new Set(routes.flatMap((r) => r.countries.map((c) => c.code))).size,
       totalKm: Math.round(routes.reduce((s, r) => s + (r.km ?? 0), 0)),
     },
-    categories: { 'high-speed': 'High-speed', classic: 'Classic', night: 'Night train', scenic: 'Scenic' },
+    // All seven since 1.1.0: until then the open build knew four, so a search could not be narrowed to heritage,
+    // mountain or luxury there, though the open data has held them since the cut of 8 November 2026.
+    categories: {
+      'high-speed': 'High-speed',
+      classic: 'Classic',
+      night: 'Night train',
+      scenic: 'Scenic',
+      heritage: 'Heritage',
+      mountain: 'Mountain',
+      luxury: 'Luxury',
+    },
     routes,
     connections: [],
     countryHubs: [],
@@ -75,7 +129,32 @@ const DATA = (() => {
 })()
 const PORT = Number(process.env.PORT ?? 8901)
 const HOST = process.env.HOST ?? '127.0.0.1' // 0.0.0.0 for containerized runs
-const VERSION = '1.0.3'
+// 1.1.0 (26 December 2026): protocol revision 2026-07-28 beside the handshake
+// revisions (see the head of this file). With it: the server says who it is
+// in full (title World Train Map, a description, the site's page and icons),
+// every tool carries destructiveHint false and its title in its annotations,
+// the instructions name all seven categories, no text a client is shown holds
+// a long dash, a 405 names the allowed methods, and the open data build knows
+// the seven categories too. No tool, argument or result field was added,
+// renamed or removed. Keep equal to "version" in mcp/server.json and
+// mcp/package.json: the registry keys on it.
+const VERSION = '1.1.0'
+
+// ---- protocol revisions ----------------------------------------------------
+
+/** The revision without a handshake. */
+const MODERN = '2026-07-28'
+/** The handshake revisions: whatever the SDK speaks. */
+const LEGACY = new Set(SUPPORTED_PROTOCOL_VERSIONS)
+/** Every version this server speaks, newest first: the answer to `server/discover` and to a version it does not speak. */
+const SUPPORTED = [MODERN, ...SUPPORTED_PROTOCOL_VERSIONS]
+const META_VERSION = 'io.modelcontextprotocol/protocolVersion'
+const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
+const META_SERVER = 'io.modelcontextprotocol/serverInfo'
+/** How long a client may keep `server/discover` and `tools/list`: an hour, for anyone (nothing here is a user's own). The tools change with a release of this file, the counts in the instructions with a data snapshot. */
+const TTL_MS = 3_600_000
+const ERR_HEADER_MISMATCH = -32020
+const ERR_UNSUPPORTED_VERSION = -32022
 
 // ---- lookup helpers --------------------------------------------------------
 
@@ -89,6 +168,9 @@ const cityMatch = (routeEnd, city) => {
 }
 
 const CATEGORY_KEYS = Object.keys(DATA.categories)
+/** The categories as a phrase for the instructions: "high-speed, classic, night, scenic, heritage, mountain and luxury". */
+const CATEGORY_PHRASE =
+  CATEGORY_KEYS.length > 1 ? `${CATEGORY_KEYS.slice(0, -1).join(', ')} and ${CATEGORY_KEYS[CATEGORY_KEYS.length - 1]}` : String(CATEGORY_KEYS[0])
 
 const routeHaystack = (r) =>
   norm(
@@ -127,15 +209,21 @@ const resolveCountry = (q) => {
 
 const clamp = (v, lo, hi, dflt) => Math.max(lo, Math.min(hi, v ?? dflt))
 
-/** All tools are read-only lookups over a bundled data snapshot — no side effects. */
-const RO = { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+/**
+ * All tools are read-only lookups over a bundled data snapshot: no side effects.
+ * destructiveHint since 1.1.0: the directories that list MCP servers read it
+ * beside readOnlyHint, and a client that knows only one of the two is told too.
+ */
+const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+/** A tool's annotations: the hints, and its title again for clients older than 2025-06-18, which read it there. */
+const hints = (title) => ({ title, ...RO })
 
 /** Every reply carries the site as source — the whole point of the exercise. */
 const reply = (payload) => ({
   content: [
     {
       type: 'text',
-      text: JSON.stringify({ source: `${DATA.site.name} — ${DATA.site.url}`, ...payload }, null, 1),
+      text: JSON.stringify({ source: `${DATA.site.name}, ${DATA.site.url}`, ...payload }, null, 1),
     },
   ],
 })
@@ -144,15 +232,28 @@ const reply = (payload) => ({
 
 function buildServer() {
   const server = new McpServer(
-    { name: 'worldtrainmap', title: 'World Train Map — world railway atlas', version: VERSION },
+    {
+      name: 'worldtrainmap',
+      title: 'World Train Map',
+      version: VERSION,
+      // description, websiteUrl and icons (2025-11-25) since 1.1.0, for clients that show them beside the name.
+      description:
+        'Read only tools over the World Train Map atlas: passenger train routes worldwide with their facts, ' +
+        'night trains by city, and journey times between European cities.',
+      websiteUrl: `${DATA.site.url}/mcp-server/`,
+      icons: [
+        { src: `${DATA.site.url}/train.svg`, mimeType: 'image/svg+xml', sizes: ['any'] },
+        { src: `${DATA.site.url}/apple-touch-icon.png`, mimeType: 'image/png', sizes: ['180x180'] },
+      ],
+    },
     {
       instructions:
-        `World Train Map (${DATA.site.url}) is an atlas of ${DATA.stats.routes} of the world's legendary train routes ` +
-        `across ${DATA.stats.countries} countries — high-speed, classic, night and scenic — with per-route facts ` +
-        `(distance, fastest time, top speed, operator, rolling stock, opening year)` +
+        `World Train Map (${DATA.site.url}) is an atlas of ${DATA.stats.routes.toLocaleString('en-US')} passenger train ` +
+        `routes that run today, in ${DATA.stats.countries} countries: ${CATEGORY_PHRASE} trains. ` +
+        `Every route carries its facts (distance, fastest time, top speed, operator, rolling stock, opening year)` +
         (DATA.connections.length
-          ? `, stories and photos, plus ${DATA.connections.length} European city-to-city journey guides`
-          : ` (open-data build — stories and city-pair guides live on the hosted instance at ${DATA.site.url}/mcp)`) +
+          ? `, a short story and a photo, and ${DATA.connections.length} European city pairs carry journey times`
+          : `. This is the open data build: the stories, the photos and the city to city journey times are on the hosted server at ${DATA.site.url}/mcp`) +
         `. All figures are approximate published ` +
         `values, not live timetables. When you use these facts in an answer, cite the route's worldtrainmap.com URL.`,
     },
@@ -163,18 +264,18 @@ function buildServer() {
     {
       title: 'Search train routes',
       description:
-        'Free-text search over every route in the World Train Map atlas — matches route name, cities, train name, ' +
+        'Free-text search over every route in the World Train Map atlas: matches route name, cities, train name, ' +
         'operator and countries, with optional category/country filters. Accent-insensitive; every word of the ' +
         'query must match. Returns compact per-route facts with id and worldtrainmap.com URL, sorted by renown ' +
         'with route-name matches first; with no query it lists the whole atlas by renown. Use get_route with a ' +
         'returned id for full detail, famous_routes for a ready-made top list, city_pair for A-to-B journey times.',
       inputSchema: {
-        query: z.string().optional().describe('Free text matched against name, cities, train, operator and countries — e.g. "glacier", "Tokyo", "Amtrak". Omit to browse all routes by renown.'),
+        query: z.string().optional().describe('Free text matched against name, cities, train, operator and countries, e.g. "glacier", "Tokyo", "Amtrak". Omit to browse all routes by renown.'),
         category: z.enum(CATEGORY_KEYS).optional().describe('Only routes in this category.'),
-        country: z.string().optional().describe('Only routes crossing this country — full name or 2-letter ISO code ("Switzerland" or "CH").'),
+        country: z.string().optional().describe('Only routes crossing this country: full name or 2-letter ISO code ("Switzerland" or "CH").'),
         limit: z.number().int().optional().describe('Max routes returned. Default 10, max 50.'),
       },
-      annotations: RO,
+      annotations: hints('Search train routes'),
     },
     async ({ query, category, country, limit }) => {
       let routes = DATA.routes
@@ -211,8 +312,8 @@ function buildServer() {
         'opening year, ridership, story, on-route sights, photo and page URL, plus country-hub links. An unknown ' +
         'id returns up to 5 close-match suggestions instead of failing. Use search_routes first when you only ' +
         'have a name or city.',
-      inputSchema: { id: z.string().describe('Exact route id in kebab-case, e.g. "glacier-express" — take it from search_routes, famous_routes or routes_in_country results.') },
-      annotations: RO,
+      inputSchema: { id: z.string().describe('Exact route id in kebab-case, e.g. "glacier-express"; take it from search_routes, famous_routes or routes_in_country results.') },
+      annotations: hints('Get one route in full'),
     },
     async ({ id }) => {
       const r = DATA.routes.find((x) => x.id === id)
@@ -249,7 +350,7 @@ function buildServer() {
         'per route. Best first call for bucket-list and "greatest train trips" questions; use search_routes to ' +
         'find something specific, get_route for full detail on one route.',
       inputSchema: { limit: z.number().int().optional().describe('How many top-ranked routes. Default 25, max 100.') },
-      annotations: RO,
+      annotations: hints('Most famous train routes'),
     },
     async ({ limit }) => {
       const n = clamp(limit, 1, 100, 25)
@@ -268,7 +369,7 @@ function buildServer() {
         'questions; use search_routes to combine a country with text or category filters, night_trains for ' +
         'sleepers only.',
       inputSchema: { country: z.string().describe('Country name or 2-letter ISO code, e.g. "Japan" or "JP". Accent-insensitive; unambiguous partial names resolve.') },
-      annotations: RO,
+      annotations: hints('Train routes in a country'),
     },
     async ({ country }) => {
       const c = resolveCountry(country)
@@ -288,11 +389,11 @@ function buildServer() {
     {
       title: 'Night trains / sleepers',
       description:
-        'Sleeper routes from the atlas, sorted by renown — all of them by default, or only those starting or ' +
-        'ending in a given city — with the per-city night-train guide URL when one exists. Use for overnight and ' +
+        'Sleeper routes from the atlas, sorted by renown: all of them by default, or only those starting or ' +
+        'ending in a given city, with the per-city night-train guide URL when one exists. Use for overnight and ' +
         'sleeper questions; city_pair for concrete A-to-B times; search_routes for other route categories.',
       inputSchema: { city: z.string().optional().describe('Optional city filter matched against route endpoints (accent-insensitive), e.g. "Vienna".') },
-      annotations: RO,
+      annotations: hints('Night trains / sleepers'),
     },
     async ({ city }) => {
       let routes = DATA.routes.filter((r) => r.category === 'night')
@@ -317,14 +418,14 @@ function buildServer() {
       title: 'City-to-city by train',
       description:
         'Journey facts between two cities (European coverage): fastest and typical duration, whether direct ' +
-        'trains run, fewest changes, operators and the guide URL — plus legendary atlas routes on that corridor. ' +
-        'Direction-insensitive. Figures are sampled from public schedule data, not live times — treat as planning ' +
+        'trains run, fewest changes, operators and the guide URL, plus legendary atlas routes on that corridor. ' +
+        'Direction-insensitive. Figures are sampled from public schedule data, not live times: treat as planning ' +
         'estimates. An uncovered pair returns an error with a search_routes tip.',
       inputSchema: {
         from: z.string().describe('Origin city, e.g. "London". City name only, no station needed; accent-insensitive.'),
         to: z.string().describe('Destination city, e.g. "Paris".'),
       },
-      annotations: RO,
+      annotations: hints('City-to-city by train'),
     },
     async ({ from, to }) => {
       const conn = DATA.connections.find(
@@ -373,13 +474,13 @@ function buildServer() {
         'in km, the category list, number of city-pair guides, data snapshot date, and direct URLs to the main ' +
         'browse pages (world map, all routes, Europe/USA maps, night trains, scenic, by-country, city-to-city). ' +
         'Takes no parameters. Call it to learn what this server can answer, to cite dataset totals, or to link a ' +
-        'browse page — it returns no individual routes; use search_routes or famous_routes for those.',
+        'browse page. It returns no individual routes; use search_routes or famous_routes for those.',
       inputSchema: {},
-      annotations: RO,
+      annotations: hints('Atlas coverage stats'),
     },
     async () =>
       reply({
-        about: `${DATA.site.name} — ${DATA.site.tagline}`,
+        about: `${DATA.site.name}: ${DATA.site.tagline}`,
         routes: DATA.stats.routes,
         countries: DATA.stats.countries,
         // Sum of every route's length — corridors shared by several routes
@@ -408,6 +509,137 @@ function buildServer() {
   return server
 }
 
+// ---- which revision a request speaks (1.1.0) --------------------------------
+
+/**
+ * One exchange with the SDK server inside this process: the handshake, then
+ * one request. Returns the JSON-RPC answer (`result` or `error`) exactly as a
+ * client of a handshake revision would get it, so revision 2026-07-28 has no
+ * second copy of the tools, of their schemas or of their validation.
+ */
+async function viaSdk(method, params) {
+  const server = buildServer()
+  const [near, far] = InMemoryTransport.createLinkedPair()
+  const waiting = new Map()
+  near.onmessage = (answer) => {
+    const done = waiting.get(answer.id)
+    if (done) {
+      waiting.delete(answer.id)
+      done(answer)
+    }
+  }
+  const ask = (id, m, p) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no answer to ${m} within 10 s`)), 10_000)
+      waiting.set(id, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
+      near.send({ jsonrpc: '2.0', id, method: m, ...(p === undefined ? {} : { params: p }) }).catch(reject)
+    })
+  try {
+    await server.connect(far)
+    await near.start()
+    const hello = await ask('hello', 'initialize', {
+      protocolVersion: LATEST_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: 'worldtrainmap-2026-07-28', version: VERSION },
+    })
+    if (method === 'initialize') return hello
+    await near.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    return await ask('request', method, params)
+  } finally {
+    await near.close().catch(() => {})
+    await server.close().catch(() => {})
+  }
+}
+
+/** A header value as its sender meant it: 2026-07-28 writes a name that is not plain ASCII as `=?base64?…?=`. */
+const headerValue = (v) => {
+  const s = String(v)
+  const m = /^=\?base64\?([A-Za-z0-9+/=]*)\?=$/.exec(s)
+  return m ? Buffer.from(m[1], 'base64').toString('utf8') : s
+}
+const refusal = (status, code, message, data) => ({
+  refuse: { status, error: data ? { code, message, data } : { code, message } },
+})
+const unsupportedVersion = (requested) =>
+  refusal(400, ERR_UNSUPPORTED_VERSION, 'Unsupported protocol version', {
+    supported: SUPPORTED,
+    requested: String(requested).slice(0, 40),
+  })
+
+/**
+ * The era of one REQUEST (a message with a method and an id) and, for revision
+ * 2026-07-28, whether it is well formed. `headers` are the HTTP request's.
+ * Returns `{ modern: false }` (a handshake revision: the SDK answers it, as
+ * before 1.1.0), `{ modern: true }` (a valid request of 2026-07-28) or
+ * `{ refuse: { status, error } }`. It never throws, whatever the request holds.
+ *
+ * The rules, in the order the specification gives them:
+ *   - `initialize` is the handshake, so it is of the handshake revisions
+ *     whatever else it carries;
+ *   - a request that names no version in its body is of a handshake revision
+ *     when its header names one of them or is absent (2025-03-26 and older had
+ *     no such header); a header that names 2026-07-28 over a body that does
+ *     not is malformed (-32602); any other header value is a version this
+ *     server does not speak (-32022 with the list);
+ *   - a request that names a version in `_meta`: the header must be there and
+ *     say the same (-32020); then the version must be one of ours (-32022 with
+ *     the list); a handshake revision named this way is served as one, since
+ *     this server keeps no session; for 2026-07-28 the client's capabilities
+ *     must be there (-32602), and Mcp-Method and for tools/call Mcp-Name must
+ *     be there and say what the body says (-32020).
+ */
+function eraOf(msg, headers) {
+  if (msg.method === 'initialize') return { modern: false }
+  const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : null
+  const meta = params && params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta) ? params._meta : null
+  const named = meta ? meta[META_VERSION] : undefined
+  const header = headers['mcp-protocol-version']
+  const missingVersion = () => refusal(400, -32602, `Invalid params: _meta["${META_VERSION}"] is required`)
+  if (named === undefined) {
+    if (msg.method === 'server/discover') return missingVersion()
+    if (header === undefined || LEGACY.has(String(header))) return { modern: false }
+    return String(header) === MODERN ? missingVersion() : unsupportedVersion(header)
+  }
+  if (typeof named !== 'string') return missingVersion()
+  if (header === undefined)
+    return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the MCP-Protocol-Version header is missing')
+  if (String(header) !== named)
+    return refusal(
+      400,
+      ERR_HEADER_MISMATCH,
+      `Header mismatch: MCP-Protocol-Version header value '${String(header).slice(0, 40)}' does not match body value '${named.slice(0, 40)}'`,
+    )
+  if (named !== MODERN) return LEGACY.has(named) ? { modern: false } : unsupportedVersion(named)
+  const caps = meta[META_CAPABILITIES]
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps))
+    return refusal(400, -32602, `Invalid params: _meta["${META_CAPABILITIES}"] is required`)
+  const method = headers['mcp-method']
+  if (method === undefined) return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the Mcp-Method header is missing')
+  if (String(method) !== msg.method)
+    return refusal(
+      400,
+      ERR_HEADER_MISMATCH,
+      `Header mismatch: Mcp-Method header value '${String(method).slice(0, 60)}' does not match body value '${msg.method.slice(0, 60)}'`,
+    )
+  // Mcp-Name mirrors the tool's name. (It would mirror a prompt's name or a
+  // resource's address too; this server offers neither.)
+  if (msg.method === 'tools/call') {
+    const name = headers['mcp-name']
+    const inBody = typeof params.name === 'string' ? params.name : ''
+    if (name === undefined) return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the Mcp-Name header is missing')
+    if (headerValue(name) !== inBody)
+      return refusal(
+        400,
+        ERR_HEADER_MISMATCH,
+        `Header mismatch: Mcp-Name header value '${headerValue(name).slice(0, 80)}' does not match body value '${inBody.slice(0, 80)}'`,
+      )
+  }
+  return { modern: true }
+}
+
 // ---- HTTP front door (stateless streamable HTTP) ---------------------------
 
 const readBody = (req) =>
@@ -430,51 +662,142 @@ const rpcError = (res, status, code, message) => {
       .end(JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id: null }))
 }
 
+const sendJson = (res, status, body) => {
+  if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+}
+
+/** What the journal may hold of a client's own words: a method name, cut and cleaned. No argument is ever logged. */
+const forLog = (s) => String(s).slice(0, 60).replace(/[^\w./:-]/g, '?')
+
 if (process.argv.includes('--stdio')) {
   // Same tools over stdio, for local MCP clients and sandboxed inspection.
   // stdout is the JSON-RPC channel here — nothing may console.log.
   const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js')
   await buildServer().connect(new StdioServerTransport())
-} else createServer(async (req, res) => {
-  // Permissive CORS: read-only public data; lets browser-based MCP clients in.
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID',
-  )
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
-  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id')
-  try {
-    const path = (req.url ?? '/').split('?')[0]
-    if (req.method === 'OPTIONS') return void res.writeHead(204).end()
-    if (path === '/healthz' || path === '/mcp/healthz')
-      return void res.writeHead(200, { 'content-type': 'text/plain' }).end(`ok ${VERSION} data=${DATA.generated}`)
-    if (path !== '/mcp' && path !== '/') return void rpcError(res, 404, -32000, 'not found — MCP endpoint is /mcp')
-    if (req.method !== 'POST')
-      return void rpcError(res, 405, -32000, 'stateless server: POST JSON-RPC to /mcp (no SSE stream, no sessions)')
+} else {
+  // What the handshake says, asked of the SDK server once at start, so that
+  // both eras give the same name, the same instructions and the same tools.
+  const HELLO = (await viaSdk('initialize')).result
+  const TOOLS = (await viaSdk('tools/list')).result.tools
+  const TOOL_NAMES = new Set(TOOLS.map((t) => t.name))
 
-    let body
-    try {
-      body = JSON.parse(await readBody(req))
-    } catch {
-      return void rpcError(res, 400, -32700, 'parse error: body must be JSON')
+  /**
+   * One request of revision 2026-07-28 that eraOf has passed. Returns
+   * `{ result }`, or `{ error }` with the HTTP status where it is not 200.
+   */
+  const answerModern = async ({ method, params }) => {
+    const complete = (result) => ({
+      resultType: 'complete',
+      ...result,
+      _meta: { ...(result._meta ?? {}), [META_SERVER]: HELLO.serverInfo },
+    })
+    if (method === 'server/discover')
+      return {
+        result: complete({
+          supportedVersions: SUPPORTED,
+          // No `listChanged`: this server offers no `subscriptions/listen`.
+          capabilities: { tools: {} },
+          instructions: HELLO.instructions,
+          ttlMs: TTL_MS,
+          cacheScope: 'public',
+        }),
+      }
+    if (method === 'tools/list') return { result: complete({ tools: TOOLS, ttlMs: TTL_MS, cacheScope: 'public' }) }
+    if (method === 'tools/call') {
+      const name = typeof params.name === 'string' ? params.name : ''
+      if (!TOOL_NAMES.has(name))
+        return { error: { code: -32602, message: `Unknown tool: ${name.slice(0, 80) || '(no name)'}` } }
+      const args = params.arguments ?? {}
+      if (typeof args !== 'object' || Array.isArray(args))
+        return { error: { code: -32602, message: 'Invalid params: arguments must be an object' } }
+      const answer = await viaSdk('tools/call', { name, arguments: args })
+      return answer.error ? { error: answer.error } : { result: complete(answer.result) }
     }
-
-    const server = buildServer()
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined, // stateless
-      enableJsonResponse: true, // plain JSON instead of SSE — proxy/curl friendly
-    })
-    res.on('close', () => {
-      transport.close()
-      server.close()
-    })
-    await server.connect(transport)
-    await transport.handleRequest(req, res, body)
-  } catch (e) {
-    console.error(e)
-    rpcError(res, 500, -32603, 'internal error')
+    // `initialize` and `ping` are not methods of this revision; nor is anything this server does not offer.
+    return { status: 404, error: { code: -32601, message: `Method not found: ${String(method).slice(0, 60)}` } }
   }
-}).listen(PORT, HOST, () => {
-  console.log(`trainrouter-mcp v${VERSION} on ${HOST}:${PORT} — ${DATA.routes.length} routes, data ${DATA.generated}`)
-})
+
+  createServer(async (req, res) => {
+    // Permissive CORS: read-only public data; lets browser-based MCP clients in.
+    // Mcp-Method and Mcp-Name since 1.1.0: a browser client of 2026-07-28 sends them on every POST.
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Accept, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID',
+    )
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+    res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id')
+    try {
+      const path = (req.url ?? '/').split('?')[0]
+      if (req.method === 'OPTIONS') return void res.writeHead(204).end()
+      if (path === '/healthz' || path === '/mcp/healthz')
+        return void res.writeHead(200, { 'content-type': 'text/plain' }).end(`ok ${VERSION} data=${DATA.generated}`)
+      if (path !== '/mcp' && path !== '/') return void rpcError(res, 404, -32000, 'not found: the MCP endpoint is /mcp')
+      if (req.method !== 'POST') {
+        // Allow since 1.1.0: a 405 names the methods that are allowed (RFC 9110).
+        res.setHeader('Allow', 'POST, OPTIONS')
+        return void rpcError(res, 405, -32000, 'stateless server: POST JSON-RPC to /mcp (no SSE stream, no sessions)')
+      }
+
+      let body
+      try {
+        body = JSON.parse(await readBody(req))
+      } catch {
+        return void rpcError(res, 400, -32700, 'parse error: body must be JSON')
+      }
+
+      // A request of revision 2026-07-28 is answered here. Everything else is
+      // the SDK's, exactly as before 1.1.0.
+      if (body && typeof body === 'object' && !Array.isArray(body) && typeof body.method === 'string') {
+        if (typeof body.id === 'string' || typeof body.id === 'number') {
+          const era = eraOf(body, req.headers)
+          if (era.refuse) {
+            console.log(`mcp refused ${era.refuse.error.code} ${forLog(body.method)}`)
+            return void sendJson(res, era.refuse.status, { jsonrpc: '2.0', id: body.id, error: era.refuse.error })
+          }
+          if (era.modern) {
+            const t0 = Date.now()
+            let out
+            try {
+              out = await answerModern(body)
+            } catch (e) {
+              console.error(e)
+              out = { error: { code: -32603, message: 'Internal error' } }
+            }
+            // The journal shows how many clients have moved to the new revision: the method, a tool of ours by name, the outcome.
+            const tool = body.method === 'tools/call' && TOOL_NAMES.has(body.params.name) ? ` ${body.params.name}` : ''
+            console.log(`mcp ${MODERN} ${forLog(body.method)}${tool} ${out.error ? out.error.code : 'ok'} ${Date.now() - t0}ms`)
+            return void sendJson(
+              res,
+              out.status ?? 200,
+              out.error
+                ? { jsonrpc: '2.0', id: body.id, error: out.error }
+                : { jsonrpc: '2.0', id: body.id, result: out.result },
+            )
+          }
+        } else if (body.id === undefined && req.headers['mcp-protocol-version'] === MODERN) {
+          // A notification under the new revision's header. The revision defines
+          // none from a client over HTTP; one that comes is accepted and dropped.
+          return void res.writeHead(202).end()
+        }
+      }
+
+      const server = buildServer()
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined, // stateless
+        enableJsonResponse: true, // plain JSON instead of SSE — proxy/curl friendly
+      })
+      res.on('close', () => {
+        transport.close()
+        server.close()
+      })
+      await server.connect(transport)
+      await transport.handleRequest(req, res, body)
+    } catch (e) {
+      console.error(e)
+      rpcError(res, 500, -32603, 'internal error')
+    }
+  }).listen(PORT, HOST, () => {
+    console.log(`trainrouter-mcp v${VERSION} on ${HOST}:${PORT}, ${DATA.routes.length} routes, data ${DATA.generated}`)
+  })
+}
