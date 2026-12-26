@@ -31,6 +31,12 @@ npm start                     # Streamable HTTP on http://127.0.0.1:8901/mcp (PO
 node mcp/server.mjs --stdio   # the same tools over stdio, for local MCP clients
 ```
 
+Or without a clone, straight from GitHub (the first start takes some seconds):
+
+```bash
+npx -y github:Flightmussy/trainrouter-atlas --stdio
+```
+
 ## About this code
 
 `server.mjs` is the exact source of the hosted server: plain Node ≥ 18, stateless Streamable-HTTP JSON-RPC, no auth, read-only. Hosted, it loads `data.json`, a snapshot generated from the site's source at deploy time. It includes per-route stories that are not part of the open dataset, so that snapshot is not in this repo. Without it, the server derives its data from the open dataset in [`../data/`](../data/) automatically: every tool works; route stories, photos and the city-to-city journey guides stay exclusive to the hosted endpoint.
