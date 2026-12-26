@@ -1,5 +1,7 @@
 # World Train Map MCP server
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-flightmussy-trainrouter-atlas-1efd7bab/badge.svg)](https://www.tensorblock.co/mcp/servers/github-flightmussy-trainrouter-atlas-1efd7bab)
+
 The atlas as tools for AI assistants: search routes, pull route facts, list night trains, check city-to-city journey times.
 
 **You don't need to run this.** A free hosted instance is live:
