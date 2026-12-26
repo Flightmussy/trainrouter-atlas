@@ -27,9 +27,10 @@
  * version, the method and the tool's name into headers, a client may ask
  * `server/discover` first, and every result says `resultType`. SDK 1.32 does
  * not speak it and answered such a request with HTTP 400 and a message the
- * newer clients do not know, so they fell back to `initialize` (the numbers
- * are in press/mcp-revision-2026-12-26/README.md). The few rules a stateless,
- * read only, tools only server has to follow are written out here instead.
+ * newer clients do not know, so they fell back to `initialize`: 113 of
+ * Claude's 335 requests in the day and a half before 1.1.0. The few rules a
+ * stateless, read only, tools only server has to follow are written out here
+ * instead.
  * Read on modelcontextprotocol.io on 26 December 2026: Key Changes, Versioning
  * and Compatibility, Streamable HTTP, Discovery, Caching, Tools, and the base
  * protocol's `_meta` and error codes.
@@ -138,7 +139,13 @@ const HOST = process.env.HOST ?? '127.0.0.1' // 0.0.0.0 for containerized runs
 // the seven categories too. No tool, argument or result field was added,
 // renamed or removed. Keep equal to "version" in mcp/server.json and
 // mcp/package.json: the registry keys on it.
-const VERSION = '1.1.0'
+// 1.1.1 (26 December 2026): the tool descriptions are plain statements of
+// fact, with no instruction to the model and no other tool's name (the rule of
+// Claude's Connectors Directory for tool descriptions, as Movie Scene Map
+// follows it since its 1.2.3); which tool answers which question is said in
+// the instructions instead. No tool, argument or result field changed; the
+// tip that comes with an uncovered city pair is worded as a fact too.
+const VERSION = '1.1.1'
 
 // ---- protocol revisions ----------------------------------------------------
 
@@ -255,7 +262,12 @@ function buildServer() {
           ? `, a short story and a photo, and ${DATA.connections.length} European city pairs carry journey times`
           : `. This is the open data build: the stories, the photos and the city to city journey times are on the hosted server at ${DATA.site.url}/mcp`) +
         `. All figures are approximate published ` +
-        `values, not live timetables. When you use these facts in an answer, cite the route's worldtrainmap.com URL.`,
+        `values, not live timetables. When you use these facts in an answer, cite the route's worldtrainmap.com URL. ` +
+        // Which tool for which question: here since 1.1.1, where the tool descriptions used to say it.
+        `Use search_routes to find routes by name, city, train, operator or country; get_route for one route in ` +
+        `full, by the id a list gave; famous_routes for the best known journeys; routes_in_country for everything ` +
+        `in one country; night_trains for sleepers, all of them or those from one city; city_pair for journey ` +
+        `times between two European cities; and atlas_stats for the totals and the site's browse pages.`,
     },
   )
 
@@ -265,12 +277,11 @@ function buildServer() {
       title: 'Search train routes',
       description:
         'Free-text search over every route in the World Train Map atlas: matches route name, cities, train name, ' +
-        'operator and countries, with optional category/country filters. Accent-insensitive; every word of the ' +
+        'operator and countries, with optional category and country filters. Accent-insensitive; every word of the ' +
         'query must match. Returns compact per-route facts with id and worldtrainmap.com URL, sorted by renown ' +
-        'with route-name matches first; with no query it lists the whole atlas by renown. Use get_route with a ' +
-        'returned id for full detail, famous_routes for a ready-made top list, city_pair for A-to-B journey times.',
+        'with route-name matches first; with no query it lists the whole atlas by renown.',
       inputSchema: {
-        query: z.string().optional().describe('Free text matched against name, cities, train, operator and countries, e.g. "glacier", "Tokyo", "Amtrak". Omit to browse all routes by renown.'),
+        query: z.string().optional().describe('Free text matched against name, cities, train, operator and countries, e.g. "glacier", "Tokyo", "Amtrak". Without it, all routes are listed by renown.'),
         category: z.enum(CATEGORY_KEYS).optional().describe('Only routes in this category.'),
         country: z.string().optional().describe('Only routes crossing this country: full name or 2-letter ISO code ("Switzerland" or "CH").'),
         limit: z.number().int().optional().describe('Max routes returned. Default 10, max 50.'),
@@ -310,9 +321,8 @@ function buildServer() {
       description:
         'Full record for one atlas route by exact id: distance, fastest time, top speed, operator, rolling stock, ' +
         'opening year, ridership, story, on-route sights, photo and page URL, plus country-hub links. An unknown ' +
-        'id returns up to 5 close-match suggestions instead of failing. Use search_routes first when you only ' +
-        'have a name or city.',
-      inputSchema: { id: z.string().describe('Exact route id in kebab-case, e.g. "glacier-express"; take it from search_routes, famous_routes or routes_in_country results.') },
+        'id returns up to 5 close-match suggestions instead of failing.',
+      inputSchema: { id: z.string().describe('Exact route id in kebab-case, e.g. "glacier-express", as the route lists of this server give it.') },
       annotations: hints('Get one route in full'),
     },
     async ({ id }) => {
@@ -347,8 +357,7 @@ function buildServer() {
       description:
         "The world's most famous train journeys in World Train Map's renown order (rank 1 = most famous: " +
         'Trans-Siberian, Glacier Express, Orient Express lineage, Shinkansen…), as compact facts with id and URL ' +
-        'per route. Best first call for bucket-list and "greatest train trips" questions; use search_routes to ' +
-        'find something specific, get_route for full detail on one route.',
+        'per route. Suited to bucket-list and "greatest train trips" questions.',
       inputSchema: { limit: z.number().int().optional().describe('How many top-ranked routes. Default 25, max 100.') },
       annotations: hints('Most famous train routes'),
     },
@@ -365,9 +374,8 @@ function buildServer() {
       title: 'Train routes in a country',
       description:
         "Every atlas route crossing one country, sorted by renown, plus that country's worldtrainmap.com hub URL " +
-        'when it exists. An unrecognised country returns an error, not an empty list. Use for "trains in X" ' +
-        'questions; use search_routes to combine a country with text or category filters, night_trains for ' +
-        'sleepers only.',
+        'when it exists. An unrecognised country returns an error, not an empty list. Suited to "trains in X" ' +
+        'questions.',
       inputSchema: { country: z.string().describe('Country name or 2-letter ISO code, e.g. "Japan" or "JP". Accent-insensitive; unambiguous partial names resolve.') },
       annotations: hints('Train routes in a country'),
     },
@@ -390,8 +398,8 @@ function buildServer() {
       title: 'Night trains / sleepers',
       description:
         'Sleeper routes from the atlas, sorted by renown: all of them by default, or only those starting or ' +
-        'ending in a given city, with the per-city night-train guide URL when one exists. Use for overnight and ' +
-        'sleeper questions; city_pair for concrete A-to-B times; search_routes for other route categories.',
+        'ending in a given city, with the per-city night-train guide URL when one exists. Suited to overnight ' +
+        'and sleeper questions.',
       inputSchema: { city: z.string().optional().describe('Optional city filter matched against route endpoints (accent-insensitive), e.g. "Vienna".') },
       annotations: hints('Night trains / sleepers'),
     },
@@ -418,9 +426,9 @@ function buildServer() {
       title: 'City-to-city by train',
       description:
         'Journey facts between two cities (European coverage): fastest and typical duration, whether direct ' +
-        'trains run, fewest changes, operators and the guide URL, plus legendary atlas routes on that corridor. ' +
-        'Direction-insensitive. Figures are sampled from public schedule data, not live times: treat as planning ' +
-        'estimates. An uncovered pair returns an error with a search_routes tip.',
+        'trains run, fewest changes, operators and the guide URL, plus the atlas routes on that corridor. ' +
+        'Direction-insensitive. Figures are sampled from public schedule data, not live times, so they are ' +
+        'planning estimates. An uncovered pair returns an error.',
       inputSchema: {
         from: z.string().describe('Origin city, e.g. "London". City name only, no station needed; accent-insensitive.'),
         to: z.string().describe('Destination city, e.g. "Paris".'),
@@ -441,7 +449,7 @@ function buildServer() {
       if (!conn && !corridor.length)
         return reply({
           error: `No ${from} → ${to} guide in the atlas (city-pair coverage is European).`,
-          tip: 'Try search_routes with either city to see routes serving it.',
+          tip: 'search_routes lists the routes that serve either city.',
         })
       const fmt = (min) => (min >= 60 ? `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m` : `${min} min`)
       return reply({
@@ -473,8 +481,8 @@ function buildServer() {
         'One-call snapshot of what the World Train Map atlas covers: total route count, countries, combined length ' +
         'in km, the category list, number of city-pair guides, data snapshot date, and direct URLs to the main ' +
         'browse pages (world map, all routes, Europe/USA maps, night trains, scenic, by-country, city-to-city). ' +
-        'Takes no parameters. Call it to learn what this server can answer, to cite dataset totals, or to link a ' +
-        'browse page. It returns no individual routes; use search_routes or famous_routes for those.',
+        'Takes no parameters and returns no individual routes. Suited to questions about what the atlas covers ' +
+        'and to citing its totals.',
       inputSchema: {},
       annotations: hints('Atlas coverage stats'),
     },

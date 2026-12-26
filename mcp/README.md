@@ -1,5 +1,7 @@
 # World Train Map MCP server
 
+[![World Train Map MCP server on Glama](https://glama.ai/mcp/servers/Flightmussy/trainrouter-atlas/badges/score.svg)](https://glama.ai/mcp/servers/Flightmussy/trainrouter-atlas)
+
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-flightmussy-trainrouter-atlas-1efd7bab/badge.svg)](https://www.tensorblock.co/mcp/servers/github-flightmussy-trainrouter-atlas-1efd7bab)
 
 The atlas as tools for AI assistants: search routes, pull route facts, list night trains, check city-to-city journey times.
@@ -45,7 +47,7 @@ node mcp/server.mjs --stdio   # the same tools over stdio, for local MCP clients
 | `city_pair` | Journey facts between two European cities (hosted server only) and the atlas routes on that corridor |
 | `atlas_stats` | What the atlas covers: totals, categories and the site's browse pages |
 
-All seven are read only, and every answer names the route's page on worldtrainmap.com as its source.
+All seven are read only, and every answer names the route's page on worldtrainmap.com as its source. Their descriptions state what each returns; which tool answers which question is said in the server's instructions (the rule of Claude's Connectors Directory for tool descriptions, followed since 1.1.1).
 
 ## Protocol
 

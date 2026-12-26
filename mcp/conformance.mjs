@@ -15,7 +15,10 @@
  * The checks of revision 2026-07-28 are asked only of a server that answers
  * `server/discover`, and the checks of what 1.1.0 added to the texts only of
  * a server of that version or later, so the probe also passes against the
- * 1.0.3 that was live until 1.1.0 (and says what it left out).
+ * 1.0.3 that was live until 1.1.0 (and says what it left out). The same holds
+ * for the check of 1.1.1, that a tool description is a plain statement of
+ * fact: Claude's Connectors Directory has the submitter confirm that tool
+ * descriptions hold no instructions about model behaviour or other tools.
  * Written 26 December 2026 after Movie Scene Map's probe of 5 November.
  */
 const URL_ = process.argv[2] || 'https://worldtrainmap.com/mcp'
@@ -82,8 +85,10 @@ const first = await init(VERSIONS[0])
 const info = first.json?.result?.serverInfo ?? {}
 const instr = first.json?.result?.instructions ?? ''
 /** What 1.1.0 added to the texts is asked of 1.1.0 and later only. */
-const [major, minor] = String(info.version ?? '0.0').split('.').map(Number)
+const [major, minor, patch] = String(info.version ?? '0.0.0').split('.').map(Number)
 const SINCE_1_1 = major > 1 || (major === 1 && minor >= 1)
+/** Plain fact tool descriptions, and the guidance in the instructions, are asked of 1.1.1 and later only. */
+const SINCE_1_1_1 = major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 1)))
 ok('serverInfo.name is worldtrainmap', info.name === 'worldtrainmap', `got ${info.name}`)
 ok('serverInfo.version is semver', /^\d+\.\d+\.\d+$/.test(info.version ?? ''), `got ${info.version}`)
 ok('capabilities declare tools', Boolean(first.json?.result?.capabilities?.tools))
@@ -95,6 +100,7 @@ else {
   ok('serverInfo carries a description, the site page and two icons', Boolean(info.description) && /^https:\/\/worldtrainmap\.com\//.test(info.websiteUrl ?? '') && info.icons?.length === 2, `icons ${info.icons?.length ?? 0}`)
   ok('the instructions name all seven categories and hold no long dash', ['high-speed', 'classic', 'night', 'scenic', 'heritage', 'mountain', 'luxury'].every((c) => instr.includes(c)) && !/[\u2013\u2014]/.test(instr))
 }
+if (SINCE_1_1_1) ok('the instructions say which tool answers which question (all seven by name)', EXPECTED_TOOLS.every((n) => instr.includes(n)))
 
 // ── notifications and ping ──────────────────────────────────────────────────
 const note = await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, V0)
@@ -104,6 +110,7 @@ ok('ping answers an empty result', ping.status === 200 && ping.json?.result && O
 
 // ── tools/list and annotations ──────────────────────────────────────────────
 const list = await rpc('tools/list', undefined, V0)
+const INSTRUCTION = /\b(you|your|never call|do not|don't|must not|use it|use this|use for|use [a-z_]+ (to|for|with|first)|call it|call this|calling|best first call|treat as|take it from|omit to|try)\b/i
 const tools = list.json?.result?.tools ?? []
 ok(`tools/list returns the ${EXPECTED_TOOLS.length} tools in their order`, tools.map((t) => t.name).join() === EXPECTED_TOOLS.join(), `got ${tools.map((t) => t.name).join()}`)
 for (const t of tools) {
@@ -112,6 +119,14 @@ for (const t of tools) {
   if (SINCE_1_1) {
     const texts = [t.title ?? '', t.description ?? '', ...Object.values(t.inputSchema?.properties ?? {}).map((p) => p.description ?? '')]
     ok(`${t.name}: destructiveHint false, the title in its annotations, no long dash in its texts`, a.destructiveHint === false && a.title === t.title && !texts.some((x) => /[\u2013\u2014]/.test(x)))
+  }
+  if (SINCE_1_1_1) {
+    // A description states what the tool returns. Guidance for the model and the names of the other tools belong
+    // in the server's instructions (the directory's rule; the words are Movie Scene Map's list, plus a few).
+    const texts = [t.description ?? '', ...Object.values(t.inputSchema?.properties ?? {}).map((p) => p.description ?? '')]
+    const others = EXPECTED_TOOLS.filter((n) => n !== t.name && texts.some((x) => x.includes(n)))
+    const said = texts.map((x) => x.match(INSTRUCTION)?.[0]).filter(Boolean)
+    ok(`${t.name}: description is plain fact (no instruction, no other tool)`, !others.length && !said.length, [others.length && `names ${others.join(',')}`, said.length && `says "${said[0]}"`].filter(Boolean).join('; '))
   }
 }
 
