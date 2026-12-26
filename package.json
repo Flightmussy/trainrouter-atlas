@@ -3,6 +3,9 @@
   "version": "1.2.1",
   "description": "World Train Map Atlas: the world's notable train routes as open data (facts CC BY 4.0, lines ODbL 1.0) plus the MCP server, from worldtrainmap.com. Hosted MCP endpoint: https://worldtrainmap.com/mcp",
   "type": "module",
+  "bin": {
+    "worldtrainmap-mcp": "mcp/server.mjs"
+  },
   "main": "mcp/server.mjs",
   "scripts": {
     "start": "node mcp/server.mjs"
@@ -11,11 +14,25 @@
     "node": ">=18"
   },
   "license": "MIT",
+  "author": "Mr. Flightmussy (https://worldtrainmap.com/about/)",
   "repository": {
     "type": "git",
     "url": "https://github.com/Flightmussy/trainrouter-atlas.git"
   },
+  "bugs": {
+    "url": "https://github.com/Flightmussy/trainrouter-atlas/issues"
+  },
   "homepage": "https://worldtrainmap.com/mcp-server/",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "trains",
+    "railways",
+    "night-trains",
+    "open-data",
+    "travel"
+  ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
