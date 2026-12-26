@@ -1,15 +1,15 @@
-# World Train Map Atlas — the world's legendary train routes, as open data
+# World Train Map Atlas: the world's legendary train routes, as open data
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21322030.svg)](https://doi.org/10.5281/zenodo.21322030)
 
-**1,538 train routes · 120 countries · ≈ 531,400 km of route**, every route with its key facts and its line, from [worldtrainmap.com](https://worldtrainmap.com), the interactive world railway map.
+**1,602 train routes · 120 countries · ≈ 541,600 km of route**, every route with its key facts and its line, from [worldtrainmap.com](https://worldtrainmap.com), the interactive world railway map.
 
 High-speed spines (Eurostar, TGV, Shinkansen, AVE), classic long-distance runs (Trans-Siberian, California Zephyr), night trains (Nightjet, the Ghan), the scenic lines people fly in just to ride (Glacier Express, Bernina Express, the Jacobite), and the heritage and mountain railways around them.
 
 🗺️ **Explore it interactively:** [worldtrainmap.com](https://worldtrainmap.com)
 🤖 **Use it from an AI assistant:** free MCP server at `https://worldtrainmap.com/mcp` ([how to connect](https://worldtrainmap.com/mcp-server/)), or run it from this repo: `npm install && npm start` ([`mcp/`](mcp/))
 
-> **The site was renamed.** It was TrainRouter at `trainrouter.com` until 11 August 2026 and is now World Train Map at `worldtrainmap.com`. The old domain redirects path for path, so old links still work, and `https://trainrouter.com/mcp` still answers directly rather than redirecting, because JSON-RPC clients do not follow redirects. The repository, the Zenodo DOI and the MCP registry name (`com.trainrouter/atlas`) keep their old identifiers on purpose: renaming them would break more than it would tidy.
+> **The site was renamed.** It was TrainRouter at `trainrouter.com` until 11 August 2026 and is now World Train Map at `worldtrainmap.com`. The old domain redirects path for path, so old links still work, and `https://trainrouter.com/mcp` still answers directly rather than redirecting, because JSON-RPC clients do not follow redirects. The repository and the Zenodo DOI keep their old identifiers on purpose: they are what people cite. The MCP registry entry moved to `com.worldtrainmap/atlas` on 26 December 2026; the old entry `com.trainrouter/atlas` is marked deprecated there and points to the new one.
 
 ## Two licences
 
@@ -22,16 +22,16 @@ Since the 8 November 2026 cut (release v1.2.0) the files carry two licences, bec
 | `data/routes.geojson` | A `LineString` per route, with every fact as a property | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) |
 | `data/LICENSE` | The licence notice for the three files, written by the exporter | |
 
-The lines are derived from OpenStreetMap: 1,396 of the 1,538 are drawn node for node from OSM route relations, 26 are snapped onto the OSM rail graph by map matching, and the other 116 have no record of their origin, which is not evidence that they are ours, so they are treated as derived too. The whole GeoJSON is therefore ODbL, including the facts repeated in its properties; the same facts stay CC BY 4.0 in the CSV and JSON. If you only need the facts, use those two files and the ODbL never applies.
+The lines are derived from OpenStreetMap: 1,453 of the 1,602 are drawn node for node from OSM route relations, 26 are snapped onto the OSM rail graph by map matching, and the other 123 have no record of their origin, which is not evidence that they are ours, so they are treated as derived too. The whole GeoJSON is therefore ODbL, including the facts repeated in its properties; the same facts stay CC BY 4.0 in the CSV and JSON. If you only need the facts, use those two files and the ODbL never applies.
 
 ## Which version holds what
 
 | Where | Routes | Cut | Note |
 |---|---|---|---|
-| The live site | 1,538 | 8 November 2026 | [worldtrainmap.com](https://worldtrainmap.com), always the newest |
-| `data/` in this repo, Hugging Face, Kaggle (facts only) | 1,538 | 8 November 2026 | the same routes as the live site that day |
-| Zenodo (the citable DOI) | 1,538 | 8 November 2026 | release v1.2.0 |
-| The MCP server | 1,516 | 7 October 2026 | deployed separately from the site, so it lags it a little; its `atlas_stats` tool reports the current figure |
+| The live site | 1,602 | 5 December 2026 | [worldtrainmap.com](https://worldtrainmap.com), always the newest |
+| `data/` in this repo, Hugging Face, Kaggle (facts only) | 1,602 | 26 December 2026 | the same routes as the live site that day |
+| Zenodo (the citable DOI) | 1,602 | 26 December 2026 | release v1.3.0 |
+| The MCP server | 1,602 | 5 December 2026 | deployed separately from the site, so it lags it a little; its `atlas_stats` tool reports the current figure |
 
 Earlier releases (v1.0.0 and v1.1.0 on 12 July, the 23 July cut of 961 routes) labelled every file CC BY 4.0. The 12 July lines were hand-placed, but the 23 July cut already held a handful of corridors traced from OpenStreetMap (Brenner, Oslo–Göteborg, Oslo–Stockholm, the Pustertalbahn), and those lines were ODbL all along; this release is the first that says so file by file.
 
@@ -46,10 +46,10 @@ Earlier releases (v1.0.0 and v1.1.0 on 12 July, the 23 July cut of 961 routes) l
 | `train` | string | Rolling stock, e.g. `e320 · Class 374` |
 | `operator` | string | Operating company |
 | `distance_km` | number | Route length |
-| `top_speed_kmh` | number\|null | Service top speed, where a credible figure exists (1,262 of 1,538 rows) |
+| `top_speed_kmh` | number\|null | Service top speed, where a credible figure exists (1,263 of 1,602 rows) |
 | `duration` | string | Published journey time, e.g. `2 h 16 min` |
 | `opened` | number | Year the line/service entered service |
-| `pax_per_year` | number\|null | Approx. annual ridership where published, which is rare: 89 of the 1,538 rows carry one |
+| `pax_per_year` | number\|null | Approx. annual ridership where published, which is rare: 89 of the 1,602 rows carry one |
 | `countries_iso` / `countries` | string | `\|`-separated, in travel order (CSV); structured objects in JSON |
 | `highlight` | string | One-line description of what makes the route notable |
 | `fame_rank` | number | 1 = most famous (the atlas's own renown ranking) |
@@ -102,7 +102,27 @@ Until 24 August 2026 this README and the site linked a Kaggle mirror at `kaggle.
 
 ## Citing
 
-> World Train Map Atlas: the world's legendary train routes (2026). worldtrainmap.com. DOI: 10.5281/zenodo.21322030. https://github.com/Flightmussy/trainrouter-atlas. Route lines © OpenStreetMap contributors, ODbL.
+> Mr. Flightmussy (2026). World Train Map Atlas: the world's legendary train routes. worldtrainmap.com. DOI: 10.5281/zenodo.21322030. https://github.com/Flightmussy/trainrouter-atlas. Route lines © OpenStreetMap contributors, ODbL.
+
+```bibtex
+@dataset{worldtrainmap_atlas,
+  author    = {{Mr. Flightmussy}},
+  title     = {World Train Map Atlas: the world's legendary train routes},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.21322030},
+  url       = {https://worldtrainmap.com/dataset/}
+}
+```
+
+The DOI above always resolves to the newest release; each release also has its own. [`CITATION.cff`](CITATION.cff) carries the same in a form GitHub reads.
+
+## Where the data is used
+
+- **Dartmouth Libraries** teach R with it: the workshop [Research fundamentals in R](https://github.com/Dartmouth-Libraries/r_research-fundamentals_ws) uses `routes.csv` as its practice dataset.
+- **[World Rail Atlas](https://github.com/samar1tan/World-Rail-Atlas)**, an interactive rail atlas in English and Chinese, builds on the facts and the lines and credits both licences.
+
+If you build something with it, [open an issue](https://github.com/Flightmussy/trainrouter-atlas/issues): it is good to know, and it goes on this list.
 
 ## Updating
 
@@ -110,4 +130,4 @@ The files are generated from the atlas source by the site's exporter, which writ
 
 ## Also in this repo
 
-- [`mcp/`](mcp/) — source of the World Train Map MCP server (live at `https://worldtrainmap.com/mcp`, listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io) as `com.trainrouter/atlas`), which serves the atlas as tools for Claude and other MCP clients. It is deployed from the site's own atlas rather than from `data/`, and it serves facts only, no geometry. Its `atlas_stats` tool reports exactly what it is serving.
+- [`mcp/`](mcp/): source of the World Train Map MCP server (live at `https://worldtrainmap.com/mcp`, listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io) as `com.worldtrainmap/atlas`), which serves the atlas as tools for Claude and other MCP clients. It is deployed from the site's own atlas rather than from `data/`, and it serves facts only, no geometry. Its `atlas_stats` tool reports exactly what it is serving.
