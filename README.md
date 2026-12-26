@@ -98,7 +98,9 @@ gdf.plot(column="category", figsize=(16, 8))
 - **Kaggle:** [kaggle.com/datasets/flightmussy/world-train-routes](https://www.kaggle.com/datasets/flightmussy/world-train-routes), the two fact files only, because Kaggle allows a dataset one licence label and the lines are ODbL
 - **Zenodo (archived, DOI):** [doi.org/10.5281/zenodo.21322030](https://doi.org/10.5281/zenodo.21322030), the concept DOI, which always resolves to the latest published release. Zenodo allows one licence label per record, so from v1.2.0 the record is labelled ODbL, which covers the whole archive; the fact files inside it are also CC BY 4.0
 
-Until 24 August 2026 this README and the site linked a Kaggle mirror at `kaggle.com/datasets/(removed)/...`. That account name has never been ours and the link was dead from the day it was written; the mirror above is the real one.
+Until 24 August 2026 this README and the site linked a Kaggle mirror under an account name that has never been ours. That link was dead from the day it was written; the mirror above is the real one.
+
+On 26 December 2026 the commit history of this repository was rewritten: author details only, every file, date, tag and release is as it was. A clone or a fork made before that day no longer fits and needs a fresh clone.
 
 ## Citing
 

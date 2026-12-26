@@ -13,10 +13,10 @@
 # The two mirrors are NOT symmetrical: Hugging Face gets all three files,
 # Kaggle gets the two fact files only. See the comment in the kaggle job.
 #
-# NOTE: until 2026-08-24 the kaggle job carried the id
-# '(removed)/world-train-routes-trainrouter-atlas'. No such Kaggle account
-# exists, so this job could never have created the dataset it claimed to
-# mirror, and the README advertised that dead link for six weeks.
+# NOTE: until 2026-08-24 the kaggle job carried a dataset id under an account
+# name that is not ours. No such Kaggle account exists, so this job could
+# never have created the dataset it claimed to mirror, and the README
+# advertised that dead link for six weeks.
 
 name: Sync mirrors
 
