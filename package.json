@@ -1,6 +1,6 @@
 {
   "name": "trainrouter-atlas",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "World Train Map Atlas: the world's notable train routes as open data (facts CC BY 4.0, lines ODbL 1.0) plus the MCP server, from worldtrainmap.com. Hosted MCP endpoint: https://worldtrainmap.com/mcp",
   "type": "module",
   "bin": {

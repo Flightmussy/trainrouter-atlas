@@ -1,7 +1,7 @@
 {
   "name": "trainrouter-mcp",
   "private": true,
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "World Train Map MCP server: the world railway atlas of notable train routes as read-only MCP tools. Endpoint: https://worldtrainmap.com/mcp",
   "type": "module",
   "main": "server.mjs",

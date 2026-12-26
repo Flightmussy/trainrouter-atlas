@@ -2,7 +2,7 @@
 /**
  * Conformance probe for the World Train Map MCP endpoint: what the MCP
  * specification and the directories that list MCP servers ask of a stateless,
- * read only, tools only Streamable HTTP server, checked against a running one.
+ * read only Streamable HTTP server, checked against a running one.
  *
  *   node mcp/conformance.mjs                              the live endpoint, https://worldtrainmap.com/mcp
  *   node mcp/conformance.mjs http://127.0.0.1:8901/mcp    a local one (PORT=8901 node mcp/server.mjs)
@@ -27,6 +27,11 @@
  * and a country is found by name or code and never by a part of another name.
  * The open data build has no German or Japanese names and says so in its
  * instructions: the checks of those names are asked of the hosted server only.
+ * And for those of 1.3.0: every tool declares what it returns and answers
+ * with structured content that holds what its text holds; three prompts and
+ * four resources are listed, fetched and read in both eras; and the MCP Server
+ * Card (GET <endpoint>/server-card) and the AI Catalog of the domain
+ * (GET /.well-known/ai-catalog.json) are served as their standards ask.
  * Written 26 December 2026 after Movie Scene Map's probe of 5 November.
  */
 const URL_ = process.argv[2] || 'https://worldtrainmap.com/mcp'
@@ -102,6 +107,8 @@ const SINCE_1_2 = major > 1 || (major === 1 && minor >= 2)
 /** That the search names the highlight it reads, and shows it where it was what matched, is asked of 1.2.1 and later only. */
 const SINCE_1_2_1 = major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 1)))
 const HOSTED = !instr.includes('open data build')
+/** Output schemas, structured answers, prompts, resources and the two plain addresses: 1.3.0 and later. */
+const SINCE_1_3 = major > 1 || (major === 1 && minor >= 3)
 /** The bound on the country list and the night train list is asked of 1.1.2 and later only. */
 const SINCE_1_1_2 = major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 2)))
 ok('serverInfo.name is worldtrainmap', info.name === 'worldtrainmap', `got ${info.name}`)
@@ -141,6 +148,10 @@ for (const t of tools) {
     const texts = [t.description ?? '', ...Object.values(t.inputSchema?.properties ?? {}).map((p) => p.description ?? '')]
     const others = EXPECTED_TOOLS.filter((n) => n !== t.name && texts.some((x) => x.includes(n)))
     const said = texts.map((x) => x.match(INSTRUCTION)?.[0]).filter(Boolean)
+    if (SINCE_1_3) {
+      const o = t.outputSchema ?? {}
+      ok(`${t.name}: declares what it returns (an object with its source, open to more fields)`, o.type === 'object' && (o.required ?? []).includes('source') && o.additionalProperties !== false, JSON.stringify(o.required))
+    }
     ok(`${t.name}: description is plain fact (no instruction, no other tool)`, !others.length && !said.length, [others.length && `names ${others.join(',')}`, said.length && `says "${said[0]}"`].filter(Boolean).join('; '))
   }
 }
@@ -153,6 +164,10 @@ for (const [name, [args, field]] of Object.entries(CALLS)) {
   const res = r.json?.result ?? {}
   const out = parsed(res)
   ok(`${name}: succeeds, names its source and carries ${field}`, r.status === 200 && !res.isError && Boolean(out) && String(out.source ?? '').includes('worldtrainmap.com') && out[field] !== undefined && !out.error, `${ms} ms`)
+  if (SINCE_1_3) {
+    const need = tools.find((t) => t.name === name)?.outputSchema?.required ?? ['?']
+    ok(`${name}: its structured content holds what its text holds, with every field its schema requires`, JSON.stringify(res.structuredContent) === JSON.stringify(out) && need.every((k) => res.structuredContent?.[k] !== undefined), `requires ${need.join(',')}`)
+  }
 }
 const glacier = parsed((await rpc('tools/call', { name: 'get_route', arguments: { id: 'glacier-express' } }, V0)).json?.result)
 ok('get_route gives the page of the route on worldtrainmap.com', glacier?.route?.url === 'https://worldtrainmap.com/routes/glacier-express/', `got ${glacier?.route?.url}`)
@@ -251,6 +266,63 @@ if (SINCE_1_2_1) {
   ok('a route found through its highlight alone carries it, and no other route does', viaHighlight.length > 0 && viaHighlight.every((r) => /glacier/i.test(r.highlight) && !shown(r)) && found.routes.filter((r) => !r.highlight).every((r) => shown(r) || true) && found.routes.find((r) => r.id === 'glacier-express')?.highlight === undefined, `${viaHighlight.length} of ${found?.routes?.length}`)
 } else console.log(`This server is ${info.version}: the checks of the search and the highlight (1.2.1) are left out.`)
 
+// ── prompts and resources (1.3.0) ───────────────────────────────────────────
+const EXPECTED_PROMPTS = {
+  train_routes_of_a_country: [{ country: 'Schweiz', how_many: '5', language: 'de' }, ['Schweiz', 'routes_in_country', 'limit 5', 'lang "de"', 'German']],
+  night_trains_of_a_city: [{ city: 'Vienna' }, ['Vienna', 'night_trains']],
+  by_train_between_two_cities: [{ from: 'London', to: 'Paris', language: 'ja' }, ['London', 'Paris', 'city_pair', 'lang "ja"', 'Japanese']],
+}
+const EXPECTED_RESOURCES = {
+  'worldtrainmap://guide': 'text/markdown',
+  'worldtrainmap://statistics': 'application/json',
+  'worldtrainmap://countries': 'application/json',
+  'worldtrainmap://categories': 'application/json',
+}
+if (SINCE_1_3) {
+  const caps = first.json?.result?.capabilities ?? {}
+  ok('initialize declares tools, prompts and resources', Boolean(caps.tools && caps.prompts && caps.resources), JSON.stringify(Object.keys(caps)))
+  const pl = (await rpc('prompts/list', undefined, V0)).json?.result?.prompts ?? []
+  ok('prompts/list returns the three prompts, each with a title, a description and its arguments', pl.map((p) => p.name).join() === Object.keys(EXPECTED_PROMPTS).join() && pl.every((p) => p.title && p.description && p.arguments?.length && !/[\u2013\u2014]/.test(p.description)), pl.map((p) => p.name).join())
+  for (const [name, [args, words]] of Object.entries(EXPECTED_PROMPTS)) {
+    const g = (await rpc('prompts/get', { name, arguments: args }, V0)).json?.result
+    const m = g?.messages ?? []
+    const text = m[0]?.content?.text ?? ''
+    ok(`prompt ${name}: one user message that carries its arguments`, m.length === 1 && m[0].role === 'user' && words.every((w) => text.includes(w)) && !/[\u2013\u2014]/.test(text), text.slice(0, 60))
+  }
+  const plain = (await rpc('prompts/get', { name: 'night_trains_of_a_city', arguments: { city: 'Vienna' } }, V0)).json?.result?.messages?.[0]?.content?.text ?? ''
+  ok('a prompt without a language asks for no language', plain.length > 0 && !plain.includes('lang "'))
+  const noArg = await rpc('prompts/get', { name: 'train_routes_of_a_country', arguments: {} }, V0)
+  ok('a prompt without its required argument is refused with -32602', noArg.json?.error?.code === -32602)
+  const noPrompt = await rpc('prompts/get', { name: 'no_such_prompt' }, V0)
+  ok('an unknown prompt is refused', Boolean(noPrompt.json?.error))
+
+  const rl = (await rpc('resources/list', undefined, V0)).json?.result?.resources ?? []
+  ok('resources/list returns the four resources with their media types', rl.map((r) => `${r.uri} ${r.mimeType}`).join() === Object.entries(EXPECTED_RESOURCES).map(([u, m]) => `${u} ${m}`).join() && rl.every((r) => r.name && r.title && r.description))
+  const read = {}
+  for (const [uri, mime] of Object.entries(EXPECTED_RESOURCES)) {
+    const c = (await rpc('resources/read', { uri }, V0)).json?.result?.contents ?? []
+    let value = c[0]?.text
+    if (mime === 'application/json') try { value = JSON.parse(value) } catch { value = undefined }
+    read[uri] = value
+    ok(`resource ${uri}: one text of its media type`, c.length === 1 && c[0].uri === uri && c[0].mimeType === mime && Boolean(value))
+  }
+  const statsNow = parsed((await rpc('tools/call', { name: 'atlas_stats', arguments: {} }, V0)).json?.result)
+  ok('the statistics resource holds what atlas_stats answers', JSON.stringify(read['worldtrainmap://statistics']) === JSON.stringify(statsNow))
+  const cs = read['worldtrainmap://countries'] ?? []
+  ok('the countries resource lists every country of the atlas, most routes first', cs.length === statsNow?.countries && cs.every((c, i) => /^[A-Z]{2}$/.test(c.code) && c.name && c.routes > 0 && (i === 0 || cs[i - 1].routes >= c.routes)), `${cs.length} countries`)
+  const cats = read['worldtrainmap://categories'] ?? []
+  ok('the categories resource names the seven categories in three languages, and their routes add up', cats.length === 7 && cats.every((c) => c.key && c.name?.en && c.name?.de && c.name?.ja) && cats.reduce((n, c) => n + c.routes, 0) === statsNow?.routes)
+  if (HOSTED) ok('the categories resource carries German and Japanese names', cats.some((c) => c.name.de !== c.name.en) && cats.some((c) => /[\u3040-\u30ff\u4e00-\u9fff]/.test(c.name.ja)))
+  const guide = String(read['worldtrainmap://guide'] ?? '')
+  ok('the guide says how to cite, that figures are approximate, and has no long dash', /worldtrainmap\.com/.test(guide) && /approximate/.test(guide) && /CC BY 4\.0/.test(guide) && !/[\u2013\u2014]/.test(guide))
+  const tpl = (await rpc('resources/templates/list', undefined, V0)).json?.result
+  ok('resources/templates/list answers an empty list', Array.isArray(tpl?.resourceTemplates) && tpl.resourceTemplates.length === 0)
+  const noRes = await rpc('resources/read', { uri: 'worldtrainmap://no-such' }, V0)
+  ok('an unknown resource is refused', Boolean(noRes.json?.error))
+  const errStructured = (await rpc('tools/call', { name: 'routes_in_country', arguments: { country: 'Narnia' } }, V0)).json?.result ?? {}
+  ok('an answer that is an error is structured too', !errStructured.isError && Boolean(errStructured.structuredContent?.error) && Boolean(errStructured.structuredContent?.source))
+} else console.log(`This server is ${info.version}: the checks of output schemas, prompts and resources (1.3.0) are left out.`)
+
 // ── error paths ─────────────────────────────────────────────────────────────
 const bad = await rpc('tools/call', { name: 'get_route', arguments: {} }, V0)
 ok('a missing argument is a tool error the model can read (isError, no protocol error)', bad.json?.result?.isError === true && !bad.json?.error)
@@ -260,7 +332,7 @@ const noCountry = parsed((await rpc('tools/call', { name: 'routes_in_country', a
 ok('an unknown country is an error, not an empty list', Boolean(noCountry?.error) && noCountry?.routes === undefined)
 const noTool = await rpc('tools/call', { name: 'no_such_tool', arguments: {} }, V0)
 ok('an unknown tool is refused (a protocol error or a tool error)', noTool.json?.error?.code === -32602 || noTool.json?.result?.isError === true)
-const noMethod = await rpc('completion/complete', undefined, V0)
+const noMethod = await rpc('tasks/list', undefined, V0)
 ok('a method this server does not offer is -32601', noMethod.json?.error?.code === -32601)
 const parse = await post('{not json')
 ok('a body that is not JSON is 400 with -32700', parse.status === 400 && parse.json?.error?.code === -32700)
@@ -295,7 +367,7 @@ const META = (version = MODERN, extra = {}) => ({
 })
 /** A well formed request of 2026-07-28; `over` replaces or removes (undefined) a header, `meta` the _meta object. */
 const modern = (method, params = {}, { over = {}, meta = META() } = {}) => {
-  const named = method === 'tools/call' ? String(params.name) : null
+  const named = method === 'tools/call' || method === 'prompts/get' ? String(params.name) : method === 'resources/read' ? String(params.uri) : null
   const headers = { 'MCP-Protocol-Version': MODERN, 'Mcp-Method': method, ...(named !== null ? { 'Mcp-Name': named } : {}), ...over }
   for (const k of Object.keys(headers)) if (headers[k] === undefined) delete headers[k]
   return post({ jsonrpc: '2.0', id: nextId++, method, params: { ...params, ...(meta ? { _meta: meta } : {}) } }, headers)
@@ -364,8 +436,37 @@ if (disc.status !== 200 || disc.json?.result?.resultType !== 'complete') {
 
   const mping = await modern('ping')
   ok('ping, which this revision does not have, is 404 with -32601', mping.status === 404 && mping.json?.error?.code === -32601, `${mping.status} ${mping.json?.error?.code}`)
-  const mres = await modern('resources/list')
+  const mres = await modern('completion/complete')
   ok('a method this server does not offer is 404 with -32601', mres.status === 404 && mres.json?.error?.code === -32601)
+
+  if (SINCE_1_3) {
+    ok('server/discover declares prompts and resources too, with no list changes', Boolean(d.capabilities?.prompts && d.capabilities?.resources) && d.capabilities.prompts.listChanged === undefined && d.capabilities.resources.listChanged === undefined)
+    const cachedList = async (method, key, expected) => {
+      const r = await modern(method)
+      const res = r.json?.result ?? {}
+      ok(`${method}: resultType complete, ttlMs, cacheScope public, and the list of a handshake revision`, r.status === 200 && res.resultType === 'complete' && Number.isInteger(res.ttlMs) && res.cacheScope === 'public' && JSON.stringify(res[key]) === JSON.stringify(expected), `${res[key]?.length} entries`)
+    }
+    await cachedList('prompts/list', 'prompts', (await rpc('prompts/list', undefined, V0)).json?.result?.prompts)
+    await cachedList('resources/list', 'resources', (await rpc('resources/list', undefined, V0)).json?.result?.resources)
+    await cachedList('resources/templates/list', 'resourceTemplates', [])
+    const pArgs = { name: 'night_trains_of_a_city', arguments: { city: 'Wien', language: 'de' } }
+    const pOld = await rpc('prompts/get', pArgs, V0)
+    const pNew = await modern('prompts/get', pArgs)
+    ok('prompts/get: resultType complete and the messages of a handshake revision', pNew.status === 200 && pNew.json?.result?.resultType === 'complete' && JSON.stringify(pNew.json.result.messages) === JSON.stringify(pOld.json?.result?.messages))
+    const pNoName = await modern('prompts/get', pArgs, { over: { 'Mcp-Name': undefined } })
+    ok('prompts/get without Mcp-Name is 400 with HeaderMismatch -32020', pNoName.status === 400 && pNoName.json?.error?.code === -32020)
+    const pWrong = await modern('prompts/get', pArgs, { over: { 'Mcp-Name': 'by_train_between_two_cities' } })
+    ok('prompts/get whose Mcp-Name names another prompt is 400 with -32020', pWrong.status === 400 && pWrong.json?.error?.code === -32020)
+    const rOld = await rpc('resources/read', { uri: 'worldtrainmap://categories' }, V0)
+    const rNew = await modern('resources/read', { uri: 'worldtrainmap://categories' })
+    ok('resources/read: resultType complete and the contents of a handshake revision', rNew.status === 200 && rNew.json?.result?.resultType === 'complete' && JSON.stringify(rNew.json.result.contents) === JSON.stringify(rOld.json?.result?.contents))
+    const rNoName = await modern('resources/read', { uri: 'worldtrainmap://categories' }, { over: { 'Mcp-Name': undefined } })
+    ok('resources/read without Mcp-Name is 400 with -32020', rNoName.status === 400 && rNoName.json?.error?.code === -32020)
+    const rUnknown = await modern('resources/read', { uri: 'worldtrainmap://no-such' })
+    ok('an unknown resource is an error, not a result', Boolean(rUnknown.json?.error) && !rUnknown.json?.result)
+    const sNew = await modern('tools/call', { name: 'atlas_stats', arguments: {} })
+    ok('a tool answer of this revision carries its structured content', sNew.json?.result?.structuredContent?.routes > 0 && JSON.stringify(sNew.json.result.structuredContent) === JSON.stringify(JSON.parse(sNew.json.result.content?.[0]?.text ?? 'null')))
+  }
 
   const both = await rpc('initialize', { protocolVersion: VERSIONS[0], capabilities: {}, clientInfo: { name: 'worldtrainmap-conformance', version: '1.1.0' } }, { 'MCP-Protocol-Version': MODERN })
   ok('initialize is still answered, whatever header comes with it', both.status === 200 && both.json?.result?.protocolVersion === VERSIONS[0] && both.json.result.resultType === undefined)
@@ -377,6 +478,48 @@ if (disc.status !== 200 || disc.json?.result?.resultType !== 'complete') {
   ok('a notification of this revision gets 202 and no body', mnote.status === 202 && mnote.text === '')
   ok('the preflight allows Mcp-Method and Mcp-Name', corsHeaders.includes('mcp-method') && corsHeaders.includes('mcp-name'))
 }
+
+// ── the two plain addresses (1.3.0) ─────────────────────────────────────────
+// The MCP Server Card at <endpoint>/server-card (SEP-2127, modelcontextprotocol/ext-server-card) and the AI Catalog
+// of the domain at /.well-known/ai-catalog.json (Agent-Card/ai-catalog), as docs/discovery.md of the first asks.
+if (SINCE_1_3) {
+  console.log('\nThe Server Card and the AI Catalog')
+  const UA = { 'User-Agent': 'worldtrainmap-conformance/1.3 (+https://worldtrainmap.com/mcp-server/)' }
+  const getDoc = async (url, headers = {}, method = 'GET') => {
+    await pause(120)
+    const res = await fetch(url, { method, headers: { ...UA, ...headers } })
+    const text = method === 'GET' && res.status === 200 ? await res.text() : ''
+    let json = null
+    try { json = text ? JSON.parse(text) : null } catch { /* not JSON */ }
+    return { status: res.status, headers: res.headers, json, url: res.url }
+  }
+  const cardUrl = `${URL_}/server-card`
+  const card = await getDoc(cardUrl, { Accept: 'application/mcp-server-card+json' })
+  const c = card.json ?? {}
+  ok('GET <endpoint>/server-card answers the card with its media type', card.status === 200 && (card.headers.get('content-type') ?? '').startsWith('application/mcp-server-card+json'), `${card.status} ${card.headers.get('content-type')}`)
+  ok('the card is open to browsers, cached for an hour and carries an entity tag', card.headers.get('access-control-allow-origin') === '*' && /max-age=3600/.test(card.headers.get('cache-control') ?? '') && Boolean(card.headers.get('etag')), `${card.headers.get('cache-control')} ${card.headers.get('etag')}`)
+  ok('the card names its schema, the registry name and the version that runs', c.$schema === 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json' && c.name === 'com.worldtrainmap/atlas' && c.version === info.version, `${c.name} ${c.version}`)
+  ok('the card says what initialize says (title, site, icons), in a description of at most 100 characters', c.title === info.title && c.websiteUrl === info.websiteUrl && JSON.stringify(c.icons) === JSON.stringify(info.icons) && c.description?.length > 0 && c.description.length <= 100 && !/[\u2013\u2014]/.test(c.description), `${c.description?.length} characters`)
+  const remote = c.remotes?.[0] ?? {}
+  ok('the card gives one streamable HTTP remote at an /mcp address, with the revisions server/discover lists', c.remotes?.length === 1 && remote.type === 'streamable-http' && /^https?:\/\/[^/]+\/mcp$/.test(remote.url ?? '') && (disc.json?.result?.supportedVersions ? JSON.stringify(remote.supportedProtocolVersions) === JSON.stringify(disc.json.result.supportedVersions) : true), remote.url)
+  ok('the card lists no tools, prompts or resources (the protocol lists those)', c.tools === undefined && c.prompts === undefined && c.resources === undefined)
+  const etag = card.headers.get('etag')
+  const again = await getDoc(cardUrl, { 'If-None-Match': etag ?? '"none"' })
+  ok('the card answers 304 to its own entity tag', again.status === 304, `status ${again.status}`)
+  const head = await getDoc(cardUrl, {}, 'HEAD')
+  ok('HEAD on the card is 200', head.status === 200, `status ${head.status}`)
+  const origin = new URL(card.url).origin
+  const older = await getDoc(`${origin}/.well-known/mcp/server-card.json`)
+  ok('/.well-known/mcp/server-card.json answers the same card', older.status === 200 && older.headers.get('etag') === etag, `status ${older.status}`)
+  const cat = await getDoc(`${origin}/.well-known/ai-catalog.json`)
+  const k = cat.json ?? {}
+  ok('GET /.well-known/ai-catalog.json answers the catalog with its media type', cat.status === 200 && (cat.headers.get('content-type') ?? '').startsWith('application/ai-catalog+json') && cat.headers.get('access-control-allow-origin') === '*', `${cat.status} ${cat.headers.get('content-type')}`)
+  const entry = (k.entries ?? []).find((e) => e.type === 'application/mcp-server-card+json') ?? {}
+  ok('the catalog names its specification version and holds one server card entry with an identifier', /^\d+\.\d+$/.test(k.specVersion ?? '') && (k.entries ?? []).filter((e) => e.type === 'application/mcp-server-card+json').length === 1 && /^urn:air:worldtrainmap\.com:/.test(entry.identifier ?? ''), `${k.specVersion} ${entry.identifier}`)
+  ok('every entry of the catalog has an identifier, a type and an address, and no identifier twice', (k.entries ?? []).length > 0 && k.entries.every((e) => e.identifier && e.type && /^https?:\/\//.test(e.url ?? '')) && new Set(k.entries.map((e) => e.identifier)).size === k.entries.length, `${k.entries?.length} entries`)
+  const viaCatalog = entry.url ? await getDoc(entry.url) : { status: 0, json: null }
+  ok('the address the catalog gives leads to the card', viaCatalog.status === 200 && viaCatalog.json?.name === c.name && viaCatalog.json?.version === c.version, entry.url)
+} else console.log(`This server is ${info.version}: the checks of the Server Card and the AI Catalog (1.3.0) are left out.`)
 
 const failed = results.filter((r) => !r.pass)
 console.log(`\n${results.length - failed.length} of ${results.length} checks pass${failed.length ? `; failing: ${failed.map((f) => f.name).join(' | ')}` : ''}`)

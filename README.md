@@ -100,7 +100,7 @@ gdf.plot(column="category", figsize=(16, 8))
 
 Until 24 August 2026 this README and the site linked a Kaggle mirror under an account name that has never been ours. That link was dead from the day it was written; the mirror above is the real one.
 
-On 26 December 2026 the commit history of this repository was rewritten: author details only, every file, date, tag and release is as it was. A clone or a fork made before that day no longer fits and needs a fresh clone.
+On 26 December 2026 the commit history of this repository was rewritten: the author details of old commits, and one account name that two old files and one commit message quoted. Every data file, date, tag and release is as it was. A clone or a fork made before that day no longer fits and needs a fresh clone.
 
 ## Citing
 

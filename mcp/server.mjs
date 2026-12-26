@@ -29,8 +29,7 @@
  * not speak it and answered such a request with HTTP 400 and a message the
  * newer clients do not know, so they fell back to `initialize`: 113 of
  * Claude's 335 requests in the day and a half before 1.1.0. The few rules a
- * stateless, read only, tools only server has to follow are written out here
- * instead.
+ * stateless, read only server has to follow are written out here instead.
  * Read on modelcontextprotocol.io on 26 December 2026: Key Changes, Versioning
  * and Compatibility, Streamable HTTP, Discovery, Caching, Tools, and the base
  * protocol's `_meta` and error codes.
@@ -50,7 +49,9 @@
  *     server does not offer: -32601 with HTTP 404.
  *   - Every result carries `resultType: "complete"` and the server's name and
  *     version in `_meta`; `server/discover` and `tools/list` carry the caching
- *     hints `ttlMs` and `cacheScope`.
+ *     hints `ttlMs` and `cacheScope`, and since 1.3.0 so do `prompts/list`,
+ *     `resources/list` and `resources/templates/list`; for `prompts/get` Mcp-Name
+ *     is the prompt's name and for `resources/read` the address that is read.
  * The tools are not written twice: a `tools/call` of 2026-07-28 is put to the
  * same SDK server inside this process (viaSdk), so both eras get the same
  * validation and the same content.
@@ -59,6 +60,7 @@
  * found" and falls back to `initialize`, which is what the specification's
  * stdio page expects of a server of the older era.
  */
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -170,7 +172,18 @@ const HOST = process.env.HOST ?? '127.0.0.1' // 0.0.0.0 for containerized runs
 // found through its highlight alone carries it in the answer. Seen in the
 // test of the connector in Claude before the directory submission: Claude
 // pointed at it.
-const VERSION = '1.2.1'
+// 1.3.0 (26 December 2026): what a client can know before it calls, and two
+// plain addresses beside the protocol. (1) Every tool declares what it returns
+// (an output schema) and gives its answer as structured content beside the
+// same JSON as text; the text is byte for byte what it was. (2) Three prompts
+// (the routes of a country, the night trains of a city, a journey between two
+// cities) and four resources (a guide to quoting the atlas, its totals, its
+// countries, its categories), in both eras. (3) GET <endpoint>/server-card
+// answers the MCP Server Card (SEP-2127) and GET /.well-known/ai-catalog.json
+// the AI Catalog that points at it: crawlers that index MCP servers asked the
+// site for these about 200 times in eight days and were told "not found".
+// No tool, argument or field of an answer was renamed or removed.
+const VERSION = '1.3.0'
 
 // ---- protocol revisions ----------------------------------------------------
 
@@ -447,18 +460,13 @@ const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, o
 const hints = (title) => ({ title, ...RO })
 
 /** Every reply carries the site as source — the whole point of the exercise. In German or Japanese: that edition's home. */
-const reply = (payload, lang = 'en') => ({
-  content: [
-    {
-      type: 'text',
-      text: JSON.stringify(
-        { source: `${DATA.site.name}, ${lang === 'en' ? DATA.site.url : `${DATA.site.url}/${lang}/`}`, ...payload },
-        null,
-        1,
-      ),
-    },
-  ],
-})
+const reply = (payload, lang = 'en') => {
+  const answer = { source: `${DATA.site.name}, ${lang === 'en' ? DATA.site.url : `${DATA.site.url}/${lang}/`}`, ...payload }
+  // structuredContent since 1.3.0: the object the text holds, for a client that reads the declared output schema.
+  // Passed through JSON once, so that it holds exactly what the text holds (no key without a value).
+  const text = JSON.stringify(answer, null, 1)
+  return { content: [{ type: 'text', text }], structuredContent: JSON.parse(text) }
+}
 
 /** The argument every tool takes since 1.2.0. */
 const LANG_ARG = () =>
@@ -466,6 +474,73 @@ const LANG_ARG = () =>
     .enum(LANGS)
     .optional()
     .describe('Language of the names and page links in the answer: "en" (default), "de" for German or "ja" for Japanese. The facts are the same in each.')
+
+// ---- what each tool returns (declared since 1.3.0) ---------------------------
+// Loose objects on purpose: a schema names the fields an answer always has and
+// their types, and an answer carries more (a listed route also has its
+// category, countries, operator and rank; get_route gives every fact a route
+// has). Kept short, since a client loads these with the tool list: the first
+// cut named every field and added 7,400 characters to a list of 8,500.
+
+const OUT_ERROR = z.string().optional().describe('Set instead of the other fields when there is no answer.')
+const OUT_ROUTE = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  from: z.string(),
+  to: z.string(),
+  km: z.number(),
+  duration: z.string(),
+  url: z.string(),
+})
+const OUT_ROUTES = z.array(OUT_ROUTE).optional()
+const OUT_COUNT = z.number().optional()
+const OUT_LINK = z.looseObject({ url: z.string() })
+const OUT = {
+  search_routes: z.looseObject({ source: z.string(), error: OUT_ERROR, matches: OUT_COUNT, showing: OUT_COUNT, routes: OUT_ROUTES }),
+  get_route: z.looseObject({
+    source: z.string(),
+    error: OUT_ERROR,
+    suggestions: z.array(OUT_LINK).optional(),
+    route: OUT_ROUTE.optional(),
+    moreInCountry: z.array(OUT_LINK).optional(),
+  }),
+  famous_routes: z.looseObject({ source: z.string(), routes: z.array(OUT_ROUTE) }),
+  routes_in_country: z.looseObject({
+    source: z.string(),
+    error: OUT_ERROR,
+    country: z.string().optional(),
+    countryPage: z.string().optional(),
+    total: OUT_COUNT,
+    showing: OUT_COUNT,
+    routes: OUT_ROUTES,
+  }),
+  night_trains: z.looseObject({
+    source: z.string(),
+    cityPage: z.string().optional(),
+    allNightTrains: z.string(),
+    total: z.number(),
+    showing: z.number(),
+    routes: z.array(OUT_ROUTE),
+  }),
+  city_pair: z.looseObject({
+    source: z.string(),
+    error: OUT_ERROR,
+    journey: z
+      .looseObject({ from: z.string(), to: z.string(), fastest: z.string(), typical: z.string(), direct: z.boolean(), guide: z.string() })
+      .optional(),
+    legendaryRoutesOnThisCorridor: OUT_ROUTES,
+  }),
+  atlas_stats: z.looseObject({
+    source: z.string(),
+    routes: z.number(),
+    countries: z.number(),
+    totalRouteKm: z.number(),
+    categories: z.record(z.string(), z.string()),
+    browse: z.record(z.string(), z.string()),
+    editions: z.record(z.string(), z.string()),
+    dataDate: z.string(),
+  }),
+}
 
 // ---- the MCP server (fresh instance per request; registration is cheap) ----
 
@@ -532,6 +607,7 @@ function buildServer() {
         limit: z.number().int().optional().describe('Max routes returned. Default 10, max 50.'),
         lang: LANG_ARG(),
       },
+      outputSchema: OUT.search_routes,
       annotations: hints('Search train routes'),
     },
     async ({ query, category, country, limit, lang = 'en' }) => {
@@ -582,6 +658,7 @@ function buildServer() {
         id: z.string().describe('Exact route id in kebab-case, e.g. "glacier-express", as the route lists of this server give it.'),
         lang: LANG_ARG(),
       },
+      outputSchema: OUT.get_route,
       annotations: hints('Get one route in full'),
     },
     async ({ id, lang = 'en' }) => {
@@ -633,6 +710,7 @@ function buildServer() {
         limit: z.number().int().optional().describe('How many top-ranked routes. Default 25, max 100.'),
         lang: LANG_ARG(),
       },
+      outputSchema: OUT.famous_routes,
       annotations: hints('Most famous train routes'),
     },
     async ({ limit, lang = 'en' }) => {
@@ -656,6 +734,7 @@ function buildServer() {
         limit: z.number().int().optional().describe(`Max routes returned. Default ${LIST_DEFAULT}, max ${LIST_MAX}.`),
         lang: LANG_ARG(),
       },
+      outputSchema: OUT.routes_in_country,
       annotations: hints('Train routes in a country'),
     },
     async ({ country, limit, lang = 'en' }) => {
@@ -690,6 +769,7 @@ function buildServer() {
         limit: z.number().int().optional().describe(`Max routes returned. Default ${LIST_DEFAULT}, max ${LIST_MAX}.`),
         lang: LANG_ARG(),
       },
+      outputSchema: OUT.night_trains,
       annotations: hints('Night trains / sleepers'),
     },
     async ({ city, limit, lang = 'en' }) => {
@@ -730,6 +810,7 @@ function buildServer() {
         to: z.string().describe('Destination city, e.g. "Paris".'),
         lang: LANG_ARG(),
       },
+      outputSchema: OUT.city_pair,
       annotations: hints('City-to-city by train'),
     },
     async ({ from, to, lang = 'en' }) => {
@@ -787,44 +868,191 @@ function buildServer() {
         'the English, German and Japanese editions of the site. Returns no individual routes. Suited to questions ' +
         'about what the atlas covers and to citing its totals.',
       inputSchema: { lang: LANG_ARG() },
+      outputSchema: OUT.atlas_stats,
       annotations: hints('Atlas coverage stats'),
     },
-    async ({ lang = 'en' }) => {
-      const page = (path) => pageIn(`${DATA.site.url}${path}`, lang)
-      return reply(
-        {
-          about: `${DATA.site.name}: ${DATA.site.tagline}`,
-          routes: DATA.stats.routes,
-          countries: DATA.stats.countries,
-          // Sum of every route's length — corridors shared by several routes
-          // count once PER ROUTE here; see lineKm for the physical network.
-          totalRouteKm: DATA.stats.totalKm,
-          // Deduplicated km of physical line (shared corridors counted once).
-          // Absent in the open-dataset fallback build, which has no geometry.
-          ...(DATA.stats.lineKm ? { lineKm: DATA.stats.lineKm } : {}),
-          categories: Object.fromEntries(CATEGORY_KEYS.map((k) => [k, categoryIn(k, lang)])),
-          cityPairGuides: DATA.connections.length,
-          browse: {
-            interactiveMap: page('/'),
-            allRoutes: page('/routes/'),
-            europe: page('/europe-train-map/'),
-            usa: page('/usa-train-map/'),
-            nightTrains: page('/night-trains/'),
-            scenic: page('/scenic-train-routes/'),
-            luxury: page('/luxury-train-routes/'),
-            byCountry: page('/train-routes/'),
-            cityToCity: page('/trains/'),
-          },
-          // Since 1.2.0: the site's three editions, every page at the same path under each.
-          editions: { en: `${DATA.site.url}/`, de: `${DATA.site.url}/de/`, ja: `${DATA.site.url}/ja/` },
-          dataDate: DATA.generated,
-        },
-        lang,
+    async ({ lang = 'en' }) => reply(statsPayload(lang), lang),
+  )
+
+  registerPromptsAndResources(server)
+  return server
+}
+
+/** What atlas_stats answers, and what the resource worldtrainmap://statistics holds. */
+function statsPayload(lang = 'en') {
+  const page = (path) => pageIn(`${DATA.site.url}${path}`, lang)
+  return {
+    about: `${DATA.site.name}: ${DATA.site.tagline}`,
+    routes: DATA.stats.routes,
+    countries: DATA.stats.countries,
+    // Sum of every route's length — corridors shared by several routes
+    // count once PER ROUTE here; see lineKm for the physical network.
+    totalRouteKm: DATA.stats.totalKm,
+    // Deduplicated km of physical line (shared corridors counted once).
+    // Absent in the open-dataset fallback build, which has no geometry.
+    ...(DATA.stats.lineKm ? { lineKm: DATA.stats.lineKm } : {}),
+    categories: Object.fromEntries(CATEGORY_KEYS.map((k) => [k, categoryIn(k, lang)])),
+    cityPairGuides: DATA.connections.length,
+    browse: {
+      interactiveMap: page('/'),
+      allRoutes: page('/routes/'),
+      europe: page('/europe-train-map/'),
+      usa: page('/usa-train-map/'),
+      nightTrains: page('/night-trains/'),
+      scenic: page('/scenic-train-routes/'),
+      luxury: page('/luxury-train-routes/'),
+      byCountry: page('/train-routes/'),
+      cityToCity: page('/trains/'),
+    },
+    // Since 1.2.0: the site's three editions, every page at the same path under each.
+    editions: { en: `${DATA.site.url}/`, de: `${DATA.site.url}/de/`, ja: `${DATA.site.url}/ja/` },
+    dataDate: DATA.generated,
+  }
+}
+
+// ---- prompts and resources (since 1.3.0) -------------------------------------
+
+/** A word a user typed into a prompt's argument, as one line of at most 80 characters. */
+const promptWord = (v) => String(v ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80)
+const PROMPT_LANGUAGE = { de: 'German', ja: 'Japanese' }
+/** The last sentence of a prompt in German or Japanese: the tools are asked in that language, and so is the answer. */
+const promptTail = (language) => {
+  const l = promptWord(language).toLowerCase()
+  return PROMPT_LANGUAGE[l] ? ` Call the tools with lang "${l}" and answer in ${PROMPT_LANGUAGE[l]}.` : ''
+}
+const PROMPT_LANG_ARG = () =>
+  z.string().optional().describe('Language of the answer: "en" (default), "de" for German or "ja" for Japanese.')
+const asUser = (text) => ({ messages: [{ role: 'user', content: { type: 'text', text } }] })
+
+/** The guide a client can read before it quotes the atlas (worldtrainmap://guide). */
+const guideText = () =>
+  [
+    `# Quoting ${DATA.site.name}`,
+    '',
+    `${DATA.site.name} (${DATA.site.url}) is an atlas of ${DATA.stats.routes.toLocaleString('en-US')} passenger train routes that run today, in ${DATA.stats.countries} countries. Its categories: ${CATEGORY_PHRASE}.`,
+    '',
+    '## What a route holds',
+    '',
+    'Its two ends, the countries it crosses, distance in km, fastest journey time, top speed where published, operator, rolling stock, the year the line opened and a one-line highlight' +
+      (DATA.connections.length ? ', and on the hosted server a short story, sights on the way and a photo.' : '. This copy runs on the open data: the stories, the photos and the city to city journey times are on the hosted server.'),
+    '',
+    '## How to quote it',
+    '',
+    '- Every figure is a published, approximate value. None is a live timetable, a fare or a booking.',
+    "- Cite the route's own page: every answer gives its worldtrainmap.com URL.",
+    '- A journey time between two cities (city_pair) is sampled from public schedule data for European city pairs: a planning estimate.',
+    '- Lists come best known first, by the fame rank of the atlas, which is the atlas\'s own ordering and not a measurement.',
+    '- A route is a service as it runs today. A line that is closed is not in the atlas.',
+    '',
+    '## Languages',
+    '',
+    `The site is published in English, German and Japanese, every page at the same path under /de and /ja. Every tool takes lang ("de" or "ja") and then answers with the names and the page links of that edition` +
+      (OTHER_LANGS.length ? ', and places, countries and routes are found by their English, German or Japanese names.' : '; this copy knows names in English only.') +
+      " A route's texts (story, highlight, sights) are in English.",
+    '',
+    '## Licences of the open data',
+    '',
+    'The facts of the routes are published under CC BY 4.0 and the drawn lines under ODbL 1.0 (they derive from OpenStreetMap): https://github.com/Flightmussy/trainrouter-atlas',
+    '',
+  ].join('\n')
+
+/** The countries the atlas has routes in, most routes first (worldtrainmap://countries). */
+const countriesList = () => {
+  const count = new Map()
+  for (const r of DATA.routes) for (const c of r.countries) count.set(c.code, (count.get(c.code) ?? 0) + 1)
+  const hub = new Map(DATA.countryHubs.map((h) => [h.code, h.url]))
+  return [...ATLAS_COUNTRIES]
+    .map(([code, name]) => ({ code, name, routes: count.get(code) ?? 0, ...(hub.has(code) ? { page: hub.get(code) } : {}) }))
+    .sort((a, b) => b.routes - a.routes || a.name.localeCompare(b.name, 'en'))
+}
+
+/** The seven categories with their names in the three languages (worldtrainmap://categories). */
+const CATEGORY_PAGE = { night: '/night-trains/', scenic: '/scenic-train-routes/', luxury: '/luxury-train-routes/' }
+const categoriesList = () =>
+  CATEGORY_KEYS.map((key) => ({
+    key,
+    name: Object.fromEntries(LANGS.map((l) => [l, categoryIn(key, l)])),
+    routes: DATA.routes.filter((r) => r.category === key).length,
+    ...(CATEGORY_PAGE[key] ? { page: `${DATA.site.url}${CATEGORY_PAGE[key]}` } : {}),
+  }))
+
+function registerPromptsAndResources(server) {
+  server.registerPrompt(
+    'train_routes_of_a_country',
+    {
+      title: 'Train routes of a country',
+      description: 'The best known train routes of one country, from the World Train Map atlas.',
+      argsSchema: {
+        country: z.string().describe('Country name or 2-letter ISO code, e.g. "Japan", "Schweiz" or "CH".'),
+        how_many: z.string().optional().describe('How many routes to list (25 when omitted, at most 200).'),
+        language: PROMPT_LANG_ARG(),
+      },
+    },
+    ({ country, how_many, language }) => {
+      const n = Number.parseInt(promptWord(how_many), 10)
+      return asUser(
+        `Which are the best known train routes of ${promptWord(country)}? Use routes_in_country of World Train Map` +
+          (Number.isFinite(n) && n > 0 ? ` with limit ${Math.min(n, LIST_MAX)}` : '') +
+          '. For each route give its two ends, the distance, the fastest journey time and the operator, and link its worldtrainmap.com page. ' +
+          'Say how many routes the atlas holds for the country in all.' +
+          promptTail(language),
       )
     },
   )
+  server.registerPrompt(
+    'night_trains_of_a_city',
+    {
+      title: 'Night trains of a city',
+      description: 'The sleeper trains that start or end in one city, from the World Train Map atlas.',
+      argsSchema: {
+        city: z.string().describe('City name, e.g. "Vienna", "Wien" or "ウィーン".'),
+        language: PROMPT_LANG_ARG(),
+      },
+    },
+    ({ city, language }) =>
+      asUser(
+        `Which night trains start or end in ${promptWord(city)}? Use night_trains of World Train Map with that city. ` +
+          'For each give the other end, the distance, the journey time and the operator, and link its worldtrainmap.com page; ' +
+          "link the city's night train guide if the answer names one. These are published values, not live timetables: say so." +
+          promptTail(language),
+      ),
+  )
+  server.registerPrompt(
+    'by_train_between_two_cities',
+    {
+      title: 'By train between two cities',
+      description: 'Journey time, direct trains and operators between two European cities, from the World Train Map atlas.',
+      argsSchema: {
+        from: z.string().describe('Origin city, e.g. "London".'),
+        to: z.string().describe('Destination city, e.g. "Paris".'),
+        language: PROMPT_LANG_ARG(),
+      },
+    },
+    ({ from, to, language }) =>
+      asUser(
+        `How do I travel from ${promptWord(from)} to ${promptWord(to)} by train? Use city_pair of World Train Map for the journey time, ` +
+          'whether direct trains run and who operates them, and name the atlas routes on that corridor if the answer lists any. ' +
+          'If the pair is not covered, say so and use search_routes for the routes that serve either city. ' +
+          'Link the worldtrainmap.com pages the answers give. The times are planning estimates, not live timetables.' +
+          promptTail(language),
+      ),
+  )
 
-  return server
+  const resource = (name, title, description, mimeType, body) =>
+    server.registerResource(name, `worldtrainmap://${name}`, { title, description, mimeType }, async (uri) => ({
+      contents: [{ uri: uri.href, mimeType, text: body() }],
+    }))
+  const json = (v) => JSON.stringify(v, null, 1)
+  resource('guide', 'How to quote World Train Map', 'What the atlas holds, how exact its figures are, how to cite it, its languages and the licences of its open data.', 'text/markdown', guideText)
+  resource('statistics', 'Totals of the atlas', 'Routes, countries, kilometres, categories, the main browse pages and the three editions: what atlas_stats answers.', 'application/json', () =>
+    json({ source: `${DATA.site.name}, ${DATA.site.url}`, ...statsPayload('en') }),
+  )
+  resource('countries', 'Countries of the atlas', 'Every country the atlas has routes in, with its ISO code, its number of routes and its page where the site has one.', 'application/json', () =>
+    json(countriesList()),
+  )
+  resource('categories', 'Categories of the atlas', 'The seven categories with their names in English, German and Japanese and their number of routes.', 'application/json', () =>
+    json(categoriesList()),
+  )
 }
 
 // ---- which revision a request speaks (1.1.0) --------------------------------
@@ -942,11 +1170,12 @@ function eraOf(msg, headers) {
       ERR_HEADER_MISMATCH,
       `Header mismatch: Mcp-Method header value '${String(method).slice(0, 60)}' does not match body value '${msg.method.slice(0, 60)}'`,
     )
-  // Mcp-Name mirrors the tool's name. (It would mirror a prompt's name or a
-  // resource's address too; this server offers neither.)
-  if (msg.method === 'tools/call') {
+  // Mcp-Name mirrors the tool's or the prompt's name, and for resources/read
+  // the address that is read (prompts and resources since 1.3.0).
+  if (msg.method === 'tools/call' || msg.method === 'prompts/get' || msg.method === 'resources/read') {
     const name = headers['mcp-name']
-    const inBody = typeof params.name === 'string' ? params.name : ''
+    const key = msg.method === 'resources/read' ? 'uri' : 'name'
+    const inBody = typeof params[key] === 'string' ? params[key] : ''
     if (name === undefined) return refusal(400, ERR_HEADER_MISMATCH, 'Header mismatch: the Mcp-Name header is missing')
     if (headerValue(name) !== inBody)
       return refusal(
@@ -984,6 +1213,93 @@ const sendJson = (res, status, body) => {
   if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
 }
 
+/* ---- plain addresses beside the protocol (1.3.0) ------------------------------
+ * Two documents a reader gets with a plain GET, without any exchange of the protocol
+ * (read on 26 December 2026: modelcontextprotocol/ext-server-card, its schema and docs/discovery.md, and
+ * Agent-Card/ai-catalog, specification/ai-catalog.md):
+ *   <endpoint>/server-card        the MCP Server Card (SEP-2127): who this server is, where it answers and in
+ *                                 which revisions of the protocol. It lists no tools, prompts or resources:
+ *                                 those are the protocol's to list, and a client that finds the card and the
+ *                                 live answer in disagreement is told to believe the live answer.
+ *   /.well-known/ai-catalog.json  the AI Catalog of the domain, which points at that card and at the two files
+ *                                 of the open dataset.
+ * /.well-known/mcp/server-card.json answers the card too: the standard set that place aside, and clients ask it.
+ */
+const REGISTRY_NAME = 'com.worldtrainmap/atlas'
+/** At most 100 characters: the limit of the card's schema. */
+const CARD_DESCRIPTION = 'Passenger train routes worldwide with their facts, night trains and journey times. Read only.'
+const DATASET_RAW = 'https://raw.githubusercontent.com/Flightmussy/trainrouter-atlas/main/data'
+/** The address a reader reached this server by: the site's own behind its web server, else the host that was
+ *  asked (a copy somebody runs). PUBLIC_URL names it outright, for a copy behind another name. */
+function publicOrigin(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '')
+  const host = String(req.headers.host || '').toLowerCase()
+  // A host name and a port, nothing else: the value goes into the documents.
+  if (!host || !/^[a-z0-9.:[\]-]{1,255}$/.test(host) || /(^|\.)(worldtrainmap|trainrouter)\.com$/.test(host)) return DATA.site.url
+  return `http://${host}`
+}
+const serverCard = (origin) => ({
+  $schema: 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json',
+  name: REGISTRY_NAME,
+  version: VERSION,
+  title: 'World Train Map',
+  description: CARD_DESCRIPTION,
+  websiteUrl: `${DATA.site.url}/mcp-server/`,
+  icons: [
+    { src: `${DATA.site.url}/train.svg`, mimeType: 'image/svg+xml', sizes: ['any'] },
+    { src: `${DATA.site.url}/apple-touch-icon.png`, mimeType: 'image/png', sizes: ['180x180'] },
+  ],
+  repository: { url: 'https://github.com/Flightmussy/trainrouter-atlas', source: 'github', id: '1298237348', subfolder: 'mcp' },
+  remotes: [{ type: 'streamable-http', url: `${origin}/mcp`, supportedProtocolVersions: SUPPORTED }],
+})
+const aiCatalog = (origin) => ({
+  // "0.9" is what the catalog's specification asks of a document written to its release candidate.
+  specVersion: '0.9',
+  host: { displayName: DATA.site.name, documentationUrl: `${DATA.site.url}/mcp-server/` },
+  entries: [
+    {
+      identifier: 'urn:air:worldtrainmap.com:atlas:mcp',
+      displayName: 'World Train Map',
+      type: 'application/mcp-server-card+json',
+      url: `${origin}/mcp/server-card`,
+      version: VERSION,
+    },
+    {
+      identifier: 'urn:air:worldtrainmap.com:routes:dataset',
+      displayName: 'World Train Map Atlas: the routes',
+      description: 'Every route of the atlas with its ends, countries, distance, journey time, top speed, operator and opening year. CC BY 4.0.',
+      type: 'text/csv',
+      url: `${DATASET_RAW}/routes.csv`,
+    },
+    {
+      identifier: 'urn:air:worldtrainmap.com:route-lines:dataset',
+      displayName: 'World Train Map Atlas: the lines',
+      description: 'The drawn line of every route, as GeoJSON. Derived from OpenStreetMap, ODbL 1.0.',
+      type: 'application/geo+json',
+      url: `${DATASET_RAW}/routes.geojson`,
+    },
+  ],
+})
+/** What the standard asks of a hosted card: open to browsers, an hour's cache, an entity tag that is honoured. */
+const DOC_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET',
+  'Access-Control-Allow-Headers': 'Content-Type, If-None-Match',
+  'Access-Control-Expose-Headers': 'ETag',
+  'Cache-Control': 'public, max-age=3600',
+}
+function sendDoc(req, res, doc, type) {
+  const text = JSON.stringify(doc, null, 2) + '\n'
+  const etag = `"${createHash('sha256').update(text).digest('hex').slice(0, 24)}"`
+  const headers = { ...DOC_HEADERS, ETag: etag }
+  if (req.method === 'OPTIONS') return void res.writeHead(204, headers).end()
+  if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405, { ...headers, Allow: 'GET, HEAD, OPTIONS' }).end()
+  const asked = String(req.headers['if-none-match'] ?? '').split(',').map((v) => v.trim().replace(/^W\//, ''))
+  if (asked.includes(etag)) return void res.writeHead(304, headers).end()
+  res.writeHead(200, { ...headers, 'Content-Type': type, 'Content-Length': Buffer.byteLength(text) })
+  res.end(req.method === 'HEAD' ? undefined : text)
+}
+
 /** What the journal may hold of a client's own words: a method name, cut and cleaned. No argument is ever logged. */
 const forLog = (s) => String(s).slice(0, 60).replace(/[^\w./:-]/g, '?')
 
@@ -998,6 +1314,8 @@ if (process.argv.includes('--stdio')) {
   const HELLO = (await viaSdk('initialize')).result
   const TOOLS = (await viaSdk('tools/list')).result.tools
   const TOOL_NAMES = new Set(TOOLS.map((t) => t.name))
+  const PROMPTS = (await viaSdk('prompts/list')).result.prompts
+  const RESOURCES = (await viaSdk('resources/list')).result.resources
 
   /**
    * One request of revision 2026-07-28 that eraOf has passed. Returns
@@ -1014,7 +1332,7 @@ if (process.argv.includes('--stdio')) {
         result: complete({
           supportedVersions: SUPPORTED,
           // No `listChanged`: this server offers no `subscriptions/listen`.
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, prompts: {}, resources: {} },
           instructions: HELLO.instructions,
           ttlMs: TTL_MS,
           cacheScope: 'public',
@@ -1029,6 +1347,18 @@ if (process.argv.includes('--stdio')) {
       if (typeof args !== 'object' || Array.isArray(args))
         return { error: { code: -32602, message: 'Invalid params: arguments must be an object' } }
       const answer = await viaSdk('tools/call', { name, arguments: args })
+      return answer.error ? { error: answer.error } : { result: complete(answer.result) }
+    }
+    // Prompts and resources (1.3.0): the lists are the SDK server's own, asked once at start; a prompt and a
+    // resource are fetched from it per request, and what it refuses (an unknown name, a missing argument, an
+    // unknown address) is refused here in its words.
+    const cached = (body) => ({ result: complete({ ...body, ttlMs: TTL_MS, cacheScope: 'public' }) })
+    if (method === 'prompts/list') return cached({ prompts: PROMPTS })
+    if (method === 'resources/list') return cached({ resources: RESOURCES })
+    if (method === 'resources/templates/list') return cached({ resourceTemplates: [] })
+    if (method === 'prompts/get' || method === 'resources/read') {
+      const { _meta, ...own } = params
+      const answer = await viaSdk(method, own)
       return answer.error ? { error: answer.error } : { result: complete(answer.result) }
     }
     // `initialize` and `ping` are not methods of this revision; nor is anything this server does not offer.
@@ -1047,6 +1377,10 @@ if (process.argv.includes('--stdio')) {
     res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id')
     try {
       const path = (req.url ?? '/').split('?')[0]
+      // The two documents of 1.3.0 set their own headers, their own answer to OPTIONS included.
+      if (path === '/mcp/server-card' || path === '/server-card' || path === '/.well-known/mcp/server-card.json')
+        return void sendDoc(req, res, serverCard(publicOrigin(req)), 'application/mcp-server-card+json')
+      if (path === '/.well-known/ai-catalog.json') return void sendDoc(req, res, aiCatalog(publicOrigin(req)), 'application/ai-catalog+json')
       if (req.method === 'OPTIONS') return void res.writeHead(204).end()
       if (path === '/healthz' || path === '/mcp/healthz')
         return void res.writeHead(200, { 'content-type': 'text/plain' }).end(`ok ${VERSION} data=${DATA.generated}`)
