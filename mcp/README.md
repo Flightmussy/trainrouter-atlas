@@ -42,18 +42,28 @@ node mcp/server.mjs --stdio   # the same tools over stdio, for local MCP clients
 | `search_routes` | Free text search over every route (name, cities, train, operator, countries), with optional category and country filters |
 | `get_route` | One route in full by its id: distance, fastest time, top speed, operator, rolling stock, opening year and its page |
 | `famous_routes` | The best known train journeys in the atlas's order of renown |
-| `routes_in_country` | Every route crossing one country |
-| `night_trains` | The sleepers, all of them or those from one city |
+| `routes_in_country` | The routes crossing one country, best known first: 25 by default with the total, up to 200 with `limit` |
+| `night_trains` | The sleepers, all of them or those from one city, best known first: 25 by default with the total, up to 200 with `limit` |
 | `city_pair` | Journey facts between two European cities (hosted server only) and the atlas routes on that corridor |
 | `atlas_stats` | What the atlas covers: totals, categories and the site's browse pages |
 
 All seven are read only, and every answer names the route's page on worldtrainmap.com as its source. Their descriptions state what each returns; which tool answers which question is said in the server's instructions (the rule of Claude's Connectors Directory for tool descriptions, followed since 1.1.1).
 
+## Languages
+
+World Train Map is published in English, German and Japanese, every page at the same path under `/de` and `/ja`. Since 1.2.0 the hosted server works in all three:
+
+- A place, a country or a route is found by its English, German or Japanese name: night trains from `Wien` or `ウィーン`, routes in `Deutschland` or `日本`, a search for `Transsibirische Eisenbahn` or `シベリア鉄道`.
+- Every tool takes `lang` (`"de"` or `"ja"`) and then answers with the names and the page links of that edition. Without it the answer is the English one. A route's texts (story, highlight, sights) are English in every language.
+- A country is found by its ISO code or its name among all countries and territories (`UK`, `USA`, `Turkey`, `Tschechien`, `トルコ`); a country the atlas has no route in returns an empty list, and a partial name that fits several returns an error that names them.
+
+The German and Japanese names are the ones the site's own pages show (read from German and Japanese Wikipedia and Wikidata, not translated). They are part of the hosted snapshot, not of the open dataset: run from this repository, `lang` changes the page links and the names stay English.
+
 ## Protocol
 
 The server speaks two eras of the Model Context Protocol on one endpoint since 1.1.0: the handshake revisions (2025-11-25 and older, through the MCP SDK) and revision 2026-07-28, which has no handshake and puts the version and the client's capabilities into every request. A client of either era gets the same tools and the same answers. Over stdio it speaks the handshake revisions.
 
-[`conformance.mjs`](conformance.mjs) checks a running copy against both eras, about 90 read only requests:
+[`conformance.mjs`](conformance.mjs) checks a running copy against both eras, about 150 read only requests:
 
 ```bash
 node mcp/conformance.mjs http://127.0.0.1:8901/mcp   # a local copy

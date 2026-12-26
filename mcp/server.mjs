@@ -145,7 +145,24 @@ const HOST = process.env.HOST ?? '127.0.0.1' // 0.0.0.0 for containerized runs
 // follows it since its 1.2.3); which tool answers which question is said in
 // the instructions instead. No tool, argument or result field changed; the
 // tip that comes with an uncovered city pair is worded as a fact too.
-const VERSION = '1.1.1'
+// 1.1.2 (26 December 2026): the two lists that had no bound are frugal by
+// default (the directory's policy asks that of a server). routes_in_country
+// and night_trains return the 25 best known routes with `total` and `showing`,
+// and take an optional `limit` up to 200 for the rest: Germany's 151 routes
+// were 53,000 characters in one answer, the 140 night trains 50,000. Nothing
+// else changed; a caller that passes no limit gets the top of the same list.
+// 1.2.0 (26 December 2026): the three languages of the site. Until now the
+// server read English names only: night trains from "Wien" were none,
+// "Deutschland" and "日本" were unknown countries, and every link went to the
+// English page. Now a place, a country or a route is found by its English,
+// German or Japanese name, and every tool takes `lang` ("de" or "ja") and
+// then answers with the names and the page links of that edition; without
+// it the answers are the English ones of before. Countries are found by
+// name or ISO code among all countries and territories, no longer by the
+// first atlas name that contains the text ("UK" was Ukraine, "Niger" was
+// Nigeria; "Turkey", "USA" and "Czech Republic" were unknown). atlas_stats
+// names the three editions.
+const VERSION = '1.2.0'
 
 // ---- protocol revisions ----------------------------------------------------
 
@@ -165,13 +182,75 @@ const ERR_UNSUPPORTED_VERSION = -32022
 
 // ---- lookup helpers --------------------------------------------------------
 
-/** Accent-insensitive lowercase ("Zürich" → "zurich"). */
-const norm = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+/**
+ * Accent-insensitive lowercase ("Zürich" → "zurich"). Only the Latin combining marks are dropped: the voicing
+ * marks of kana stay, so パリ (Paris) is never バリ (Bali). Half-width kana and full-width letters are read as
+ * the usual ones; nothing else is folded ("22¾ miles" must not come to hold "23", which a blanket NFKD does).
+ */
+const norm = (s) =>
+  (/[\uff01-\uff5e\uff61-\uff9f]/.test(s) ? s.normalize('NFKC') : s)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFC')
+    .toLowerCase()
+/** True for a text in kana or kanji: such a text is compared whole, a Latin one word by word. */
+const isCjk = (s) => /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(s)
 
-/** Word-boundary city test ("Zurich HB" ∋ "Zürich", but "Venice" ∌ "Nice"). */
-const cityMatch = (routeEnd, city) => {
-  const needle = norm(city).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`(^|[^a-z])${needle}($|[^a-z])`).test(norm(routeEnd))
+// ---- the three languages (since 1.2.0) ---------------------------------------
+
+/**
+ * The site is published in English, German and Japanese, every page at the same path under /de and /ja. The
+ * snapshot carries the German and Japanese names the pages themselves show (route, place and country names,
+ * category labels, durations): the server reads a name in any of the three, and with `lang` it answers with the
+ * names and the page links of that edition. A route's texts (story, highlight, sights) stay English: the German
+ * ones on the site are machine translated and not read by a native speaker, and a client translates better from
+ * the original. The open data build has no such tables: there `lang` changes the links and names stay English.
+ */
+const LANGS = ['en', 'de', 'ja']
+const I18N = DATA.i18n ?? {}
+const pick = (lang, table, key, en) => (lang === 'en' ? en : (I18N[lang]?.[table]?.[key] ?? en))
+const routeNameIn = (r, lang) => pick(lang, 'routes', r.id, r.name)
+const placeIn = (place, lang) => pick(lang, 'places', place, place)
+const countryIn = (c, lang) => pick(lang, 'countries', c.code, c.name)
+const categoryIn = (key, lang) => pick(lang, 'categories', key, DATA.categories[key] ?? key)
+const durationIn = (d, lang) => pick(lang, 'durations', d, d)
+/** A page of the site in `lang`: the same path under /de or /ja. Every page a tool links has both twins. */
+const pageIn = (url, lang) =>
+  lang === 'en' || !url?.startsWith(`${DATA.site.url}/`) ? url : `${DATA.site.url}/${lang}${url.slice(DATA.site.url.length)}`
+const OTHER_LANGS = LANGS.filter((l) => l !== 'en' && I18N[l])
+
+/** Every spelling of a place the server knows (English, German, Japanese), ready to compare. */
+const FORMS = new Map()
+const formsOf = (place) => {
+  let forms = FORMS.get(place)
+  if (!forms) {
+    forms = [...new Set([place, ...OTHER_LANGS.map((l) => placeIn(place, l))].map(norm))]
+    FORMS.set(place, forms)
+  }
+  return forms
+}
+const wordIn = (hay, needle) => new RegExp(`(^|[^a-z])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z])`).test(hay)
+
+/**
+ * Word-boundary city test in any of the three languages: "Zurich HB" ∋ "Zürich" and "Wien" finds Vienna, but
+ * "Venice" ∌ "Nice". A Japanese name has no spaces, so its boundaries are the marks Japanese place names are
+ * written with (フランクフルト・アム・マイン, 東京（新宿）): 東京 finds both, with or without 駅 (station) or 市
+ * (city) at its end, and バリ is neither パリ nor the start of バリャドリッド. 大阪 also finds 新大阪, as "Osaka"
+ * finds "Shin-Osaka".
+ */
+const JA_EDGE = '[・（）()＝―/\\s]'
+const cityMatch = (place, city) => {
+  const q = norm(city).trim()
+  if (!q) return false
+  if (!isCjk(q)) return formsOf(place).some((f) => !isCjk(f) && wordIn(f, q))
+  const bare = q.replace(/[駅市]$/u, '') || q
+  const whole = new RegExp(`(^|${JA_EDGE})${bare.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|${JA_EDGE})`, 'u')
+  return formsOf(place).some((f) => isCjk(f) && (whole.test(f) || f === `新${bare}`))
+}
+/** True when a caller's text names `place` in any of the three languages ("Wien Hbf" names Vienna). */
+const namesPlace = (text, place) => {
+  const t = norm(text)
+  return formsOf(place).some((f) => (isCjk(f) ? t.includes(f) : wordIn(t, f)))
 }
 
 const CATEGORY_KEYS = Object.keys(DATA.categories)
@@ -179,42 +258,164 @@ const CATEGORY_KEYS = Object.keys(DATA.categories)
 const CATEGORY_PHRASE =
   CATEGORY_KEYS.length > 1 ? `${CATEGORY_KEYS.slice(0, -1).join(', ')} and ${CATEGORY_KEYS[CATEGORY_KEYS.length - 1]}` : String(CATEGORY_KEYS[0])
 
-const routeHaystack = (r) =>
-  norm(
-    [r.name, r.from, r.to, r.train, r.operator, r.countries.map((c) => c.name).join(' '), r.highlight].join(' '),
-  )
+/** What a free-text search reads of a route in English, as it always did: a word of the query may sit anywhere in it. */
+const HAY = new Map()
+const routeHaystack = (r) => {
+  let hay = HAY.get(r.id)
+  if (hay === undefined) {
+    hay = norm([r.name, r.from, r.to, r.train, r.operator, r.countries.map((c) => c.name).join(' '), r.highlight].join(' '))
+    HAY.set(r.id, hay)
+  }
+  return hay
+}
 
-/** Compact route view for list results (full detail lives in get_route). */
-const brief = (r) => ({
+/**
+ * The German and Japanese side of a search (since 1.2.0). A word of the query counts when it is a whole word of a
+ * German name ("Wien", "Köln") or a part of a Japanese one (東京): whole words, because a German name read loosely
+ * answers English questions wrongly ("ice" is in "Eurostar Continental Route Services", "land" in Deutschland).
+ * Places and countries are always read. Route names are read only when the query finds nothing without them:
+ * a German route name is often the name of a longer line ("Bahnstrecke Budapest–Belgrad–Skopje–Athen" heads the
+ * Belgrade–Niš card), which would put that card among the answers to "Budapest". So a caller who writes English
+ * is answered as before, "München" finds the routes of Munich, and "Transsibirische Eisenbahn" finds its route.
+ */
+const wordsOf = (s) => norm(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+const LOCAL = new Map()
+const localSide = (r) => {
+  let side = LOCAL.get(r.id)
+  if (!side) {
+    const gather = (texts) => {
+      const all = texts.filter(Boolean).map(norm)
+      return { words: new Set(all.flatMap((t) => wordsOf(t).filter((w) => !isCjk(w)))), cjk: all.filter(isCjk) }
+    }
+    side = {
+      places: gather(OTHER_LANGS.flatMap((l) => [placeIn(r.from, l), placeIn(r.to, l), ...r.countries.map((c) => countryIn(c, l))])),
+      names: gather(OTHER_LANGS.map((l) => routeNameIn(r, l))),
+      nameText: norm(OTHER_LANGS.map((l) => routeNameIn(r, l)).join(' | ')),
+    }
+    LOCAL.set(r.id, side)
+  }
+  return side
+}
+const inSide = (side, word) => (isCjk(word) ? side.cjk.some((t) => t.includes(word)) : side.words.has(word))
+/** True when one word of the query fits the route: anywhere in its English text, or as a German or Japanese name. */
+const tokenFits = (r, token, withNames) => {
+  if (routeHaystack(r).includes(token)) return true
+  const side = localSide(r)
+  const parts = isCjk(token) ? [token] : wordsOf(token)
+  return parts.length > 0 && parts.every((w) => inSide(side.places, w) || (withNames && inSide(side.names, w)))
+}
+
+/** Compact route view for list results (full detail lives in get_route), in the language asked for. */
+const brief = (r, lang = 'en') => ({
   id: r.id,
-  name: r.name,
-  from: r.from,
-  to: r.to,
-  category: DATA.categories[r.category] ?? r.category,
-  countries: r.countries.map((c) => c.name),
+  name: routeNameIn(r, lang),
+  from: placeIn(r.from, lang),
+  to: placeIn(r.to, lang),
+  category: categoryIn(r.category, lang),
+  countries: r.countries.map((c) => countryIn(c, lang)),
   km: r.km,
-  duration: r.duration,
+  duration: durationIn(r.duration, lang),
   operator: r.operator,
   fameRank: r.fameRank,
-  url: r.url,
+  url: pageIn(r.url, lang),
 })
 
 const byFame = (a, b) => (a.fameRank ?? 9999) - (b.fameRank ?? 9999)
 
-const resolveCountry = (q) => {
-  const n = norm(q)
-  const codes = new Map()
-  for (const r of DATA.routes) for (const c of r.countries) codes.set(c.code, c.name)
-  if (q.length === 2 && codes.has(q.toUpperCase())) {
-    const code = q.toUpperCase()
-    return { code, name: codes.get(code) }
+// ---- countries -------------------------------------------------------------
+
+/** The countries of the atlas: ISO code → the English name the atlas writes. */
+const ATLAS_COUNTRIES = new Map()
+for (const r of DATA.routes) for (const c of r.countries) ATLAS_COUNTRIES.set(c.code, c.name)
+
+/**
+ * Names in use that neither the atlas nor CLDR lists, by ISO code. Until 1.2.0 a country was found by the first
+ * atlas name that CONTAINED the caller's text, so "UK" was Ukraine, "Niger" was Nigeria and "a" was France, while
+ * "Turkey", "USA" and "Czech Republic" were unknown (the atlas writes Türkiye, United States and Czechia).
+ * The four nations of the United Kingdom are read as the United Kingdom, which is what the atlas counts.
+ */
+const COUNTRY_ALIASES = {
+  GB: ['UK', 'U.K.', 'Great Britain', 'Britain', 'England', 'Scotland', 'Wales', 'Northern Ireland', 'Großbritannien', 'Schottland', 'Nordirland', 'イングランド', 'スコットランド', 'ウェールズ'],
+  US: ['USA', 'U.S.', 'U.S.A.', 'America', 'United States of America', 'Amerika', 'Vereinigte Staaten von Amerika', '米国'],
+  TR: ['Turkey', 'Turkiye'],
+  CZ: ['Czech Republic', 'Tschechische Republik'],
+  NL: ['Holland', 'The Netherlands'],
+  KR: ['Republic of Korea'],
+  RU: ['Russian Federation'],
+  CI: ['Ivory Coast', 'Elfenbeinküste'],
+  MM: ['Burma', 'Birma'],
+  BY: ['Weißrussland'],
+  MD: ['Moldau', 'Moldawien'],
+  MK: ['Macedonia', 'Mazedonien'],
+  SZ: ['Swaziland'],
+  TL: ['East Timor', 'Osttimor'],
+  CV: ['Cape Verde'],
+  CD: ['Democratic Republic of the Congo', 'DRC', 'Demokratische Republik Kongo'],
+  CN: ["People's Republic of China", 'Volksrepublik China'],
+  AE: ['UAE', 'VAE'],
+  VA: ['Vatican', 'Vatikan'],
+}
+/** Two-letter codes in use that are not the ISO code. */
+const CODE_ALIASES = { UK: 'GB' }
+
+/** How a country name is compared: accents and case as norm() does, "&" as "and", punctuation as a space, no leading "the". */
+const nameKey = (s) =>
+  norm(s)
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/^the /, '')
+
+/**
+ * Every country the server can be asked for. From the snapshot: all countries and territories by their names in
+ * the three languages, so a country without routes is known as one. In the open data build: the countries of the
+ * atlas by their English names. Where two countries share a name, the one with routes keeps it.
+ */
+const REGIONS = (DATA.regions ?? [...ATLAS_COUNTRIES].map(([code, name]) => ({ code, name, names: [name] }))).map((r) => ({
+  code: r.code,
+  name: ATLAS_COUNTRIES.get(r.code) ?? r.name,
+  hasRoutes: ATLAS_COUNTRIES.has(r.code),
+  keys: [...new Set([...r.names, ...(COUNTRY_ALIASES[r.code] ?? [])].map(nameKey).filter(Boolean))],
+}))
+const REGION_BY_CODE = new Map(REGIONS.map((r) => [r.code, r]))
+const REGION_BY_KEY = new Map()
+for (const r of REGIONS)
+  for (const k of r.keys) if (!REGION_BY_KEY.has(k) || (r.hasRoutes && !REGION_BY_KEY.get(k).hasRoutes)) REGION_BY_KEY.set(k, r)
+
+/**
+ * The country a caller names: a two-letter ISO code, or a name in English, German or Japanese; else a partial
+ * name in Latin script of four letters or more (the start of a name, or a whole word of it) that fits one
+ * country only, the countries with routes first. Gives `{ c }` or `{ error }`, the error naming the candidates
+ * when a partial name fits several.
+ */
+function resolveCountry(q) {
+  const raw = String(q).trim()
+  const unknown = { error: `Unknown country "${raw.slice(0, 60)}"` }
+  if (/^[A-Za-z]{2}$/.test(raw)) {
+    const code = raw.toUpperCase()
+    const c = REGION_BY_CODE.get(CODE_ALIASES[code] ?? code)
+    return c ? { c } : unknown
   }
-  for (const [code, name] of codes) if (norm(name) === n) return { code, name }
-  for (const [code, name] of codes) if (norm(name).includes(n)) return { code, name }
-  return null
+  const key = nameKey(raw)
+  if (!key) return unknown
+  const exact = REGION_BY_KEY.get(key)
+  if (exact) return { c: exact }
+  if (key.length < 4 || isCjk(key)) return unknown
+  const fits = REGIONS.filter((r) => r.keys.some((k) => !isCjk(k) && (k.startsWith(key) || ` ${k} `.includes(` ${key} `))))
+  const withRoutes = fits.filter((r) => r.hasRoutes)
+  const pool = withRoutes.length ? withRoutes : fits
+  if (pool.length === 1) return { c: pool[0] }
+  if (!pool.length) return unknown
+  return {
+    error: `"${raw.slice(0, 60)}" fits more than one country: ${pool.slice(0, 8).map((r) => `${r.name} (${r.code})`).join(', ')}${pool.length > 8 ? ', ...' : ''}`,
+  }
 }
 
 const clamp = (v, lo, hi, dflt) => Math.max(lo, Math.min(hi, v ?? dflt))
+
+/** How many routes a country list or the night train list returns when no limit is given, and at most (since 1.1.2). */
+const LIST_DEFAULT = 25
+const LIST_MAX = 200
 
 /**
  * All tools are read-only lookups over a bundled data snapshot: no side effects.
@@ -225,15 +426,26 @@ const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, o
 /** A tool's annotations: the hints, and its title again for clients older than 2025-06-18, which read it there. */
 const hints = (title) => ({ title, ...RO })
 
-/** Every reply carries the site as source — the whole point of the exercise. */
-const reply = (payload) => ({
+/** Every reply carries the site as source — the whole point of the exercise. In German or Japanese: that edition's home. */
+const reply = (payload, lang = 'en') => ({
   content: [
     {
       type: 'text',
-      text: JSON.stringify({ source: `${DATA.site.name}, ${DATA.site.url}`, ...payload }, null, 1),
+      text: JSON.stringify(
+        { source: `${DATA.site.name}, ${lang === 'en' ? DATA.site.url : `${DATA.site.url}/${lang}/`}`, ...payload },
+        null,
+        1,
+      ),
     },
   ],
 })
+
+/** The argument every tool takes since 1.2.0. */
+const LANG_ARG = () =>
+  z
+    .enum(LANGS)
+    .optional()
+    .describe('Language of the names and page links in the answer: "en" (default), "de" for German or "ja" for Japanese. The facts are the same in each.')
 
 // ---- the MCP server (fresh instance per request; registration is cheap) ----
 
@@ -246,7 +458,7 @@ function buildServer() {
       // description, websiteUrl and icons (2025-11-25) since 1.1.0, for clients that show them beside the name.
       description:
         'Read only tools over the World Train Map atlas: passenger train routes worldwide with their facts, ' +
-        'night trains by city, and journey times between European cities.',
+        'night trains by city, and journey times between European cities. Names and page links in English, German or Japanese.',
       websiteUrl: `${DATA.site.url}/mcp-server/`,
       icons: [
         { src: `${DATA.site.url}/train.svg`, mimeType: 'image/svg+xml', sizes: ['any'] },
@@ -265,9 +477,20 @@ function buildServer() {
         `values, not live timetables. When you use these facts in an answer, cite the route's worldtrainmap.com URL. ` +
         // Which tool for which question: here since 1.1.1, where the tool descriptions used to say it.
         `Use search_routes to find routes by name, city, train, operator or country; get_route for one route in ` +
-        `full, by the id a list gave; famous_routes for the best known journeys; routes_in_country for everything ` +
-        `in one country; night_trains for sleepers, all of them or those from one city; city_pair for journey ` +
-        `times between two European cities; and atlas_stats for the totals and the site's browse pages.`,
+        `full, by the id a list gave; famous_routes for the best known journeys; routes_in_country for the routes ` +
+        `of one country; night_trains for sleepers, all of them or those from one city; city_pair for journey ` +
+        `times between two European cities; and atlas_stats for the totals and the site's browse pages. ` +
+        // Since 1.1.2, with the bound on the two lists that had none.
+        `Lists come best known first; routes_in_country and night_trains return ${LIST_DEFAULT} routes by default ` +
+        `with the total count, and more with their limit argument. ` +
+        // Since 1.2.0: the three editions of the site.
+        `The site is published in English, German and Japanese, every page at the same path under /de and /ja. ` +
+        (OTHER_LANGS.length
+          ? `Places, countries and routes are understood by their English, German or Japanese names, and the lang ` +
+            `argument of every tool ("de" or "ja") returns the names and the page links of that edition; a route's ` +
+            `texts (story, highlight, sights) are in English.`
+          : `The lang argument of every tool ("de" or "ja") returns the page links of that edition; this open data ` +
+            `build knows names in English only.`),
     },
   )
 
@@ -277,40 +500,41 @@ function buildServer() {
       title: 'Search train routes',
       description:
         'Free-text search over every route in the World Train Map atlas: matches route name, cities, train name, ' +
-        'operator and countries, with optional category and country filters. Accent-insensitive; every word of the ' +
-        'query must match. Returns compact per-route facts with id and worldtrainmap.com URL, sorted by renown ' +
-        'with route-name matches first; with no query it lists the whole atlas by renown.',
+        'operator and countries, in English, German or Japanese, with optional category and country filters. ' +
+        'Accent-insensitive; every word of the query must match. Returns compact per-route facts with id and ' +
+        'worldtrainmap.com URL, sorted by renown with route-name matches first; with no query it lists the whole ' +
+        'atlas by renown.',
       inputSchema: {
-        query: z.string().optional().describe('Free text matched against name, cities, train, operator and countries, e.g. "glacier", "Tokyo", "Amtrak". Without it, all routes are listed by renown.'),
+        query: z.string().optional().describe('Free text matched against name, cities, train, operator and countries, e.g. "glacier", "Tokyo", "München", "Amtrak". Without it, all routes are listed by renown.'),
         category: z.enum(CATEGORY_KEYS).optional().describe('Only routes in this category.'),
-        country: z.string().optional().describe('Only routes crossing this country: full name or 2-letter ISO code ("Switzerland" or "CH").'),
+        country: z.string().optional().describe('Only routes crossing this country: its name in English, German or Japanese, or its 2-letter ISO code ("Switzerland", "Schweiz", "スイス" or "CH").'),
         limit: z.number().int().optional().describe('Max routes returned. Default 10, max 50.'),
+        lang: LANG_ARG(),
       },
       annotations: hints('Search train routes'),
     },
-    async ({ query, category, country, limit }) => {
+    async ({ query, category, country, limit, lang = 'en' }) => {
       let routes = DATA.routes
       if (category) routes = routes.filter((r) => r.category === category)
       if (country) {
-        const c = resolveCountry(country)
-        if (!c) return reply({ error: `Unknown country "${country}"` })
+        const { c, error } = resolveCountry(country)
+        if (error) return reply({ error }, lang)
         routes = routes.filter((r) => r.countries.some((x) => x.code === c.code))
       }
       if (query) {
         const tokens = norm(query).split(/\s+/).filter(Boolean)
-        routes = routes.filter((r) => {
-          const hay = routeHaystack(r)
-          return tokens.every((t) => hay.includes(t))
-        })
         const qn = norm(query)
-        routes = [...routes].sort(
-          (a, b) => (norm(a.name).includes(qn) ? 0 : 1) - (norm(b.name).includes(qn) ? 0 : 1) || byFame(a, b),
-        )
+        // English text and German or Japanese places first; the German and Japanese route names only when that finds nothing.
+        const found = routes.filter((r) => tokens.every((t) => tokenFits(r, t, false)))
+        const byName = !found.length && OTHER_LANGS.length > 0
+        routes = byName ? routes.filter((r) => tokens.every((t) => tokenFits(r, t, true))) : found
+        const onName = (r) => norm(r.name).includes(qn) || (byName && localSide(r).nameText.includes(qn))
+        routes = [...routes].sort((a, b) => (onName(a) ? 0 : 1) - (onName(b) ? 0 : 1) || byFame(a, b))
       } else {
         routes = [...routes].sort(byFame)
       }
       const n = clamp(limit, 1, 50, 10)
-      return reply({ matches: routes.length, showing: Math.min(n, routes.length), routes: routes.slice(0, n).map(brief) })
+      return reply({ matches: routes.length, showing: Math.min(n, routes.length), routes: routes.slice(0, n).map((r) => brief(r, lang)) }, lang)
     },
   )
 
@@ -322,31 +546,46 @@ function buildServer() {
         'Full record for one atlas route by exact id: distance, fastest time, top speed, operator, rolling stock, ' +
         'opening year, ridership, story, on-route sights, photo and page URL, plus country-hub links. An unknown ' +
         'id returns up to 5 close-match suggestions instead of failing.',
-      inputSchema: { id: z.string().describe('Exact route id in kebab-case, e.g. "glacier-express", as the route lists of this server give it.') },
+      inputSchema: {
+        id: z.string().describe('Exact route id in kebab-case, e.g. "glacier-express", as the route lists of this server give it.'),
+        lang: LANG_ARG(),
+      },
       annotations: hints('Get one route in full'),
     },
-    async ({ id }) => {
+    async ({ id, lang = 'en' }) => {
       const r = DATA.routes.find((x) => x.id === id)
       if (!r) {
         const n = norm(id).replace(/-/g, ' ')
         const near = DATA.routes.filter((x) => norm(x.name).includes(n) || routeHaystack(x).includes(n))
-        return reply({
-          error: `No route with id "${id}"`,
-          suggestions: [...near].sort(byFame).slice(0, 5).map((x) => ({ id: x.id, name: x.name, url: x.url })),
-        })
+        return reply(
+          {
+            error: `No route with id "${id}"`,
+            suggestions: [...near].sort(byFame).slice(0, 5).map((x) => ({ id: x.id, name: routeNameIn(x, lang), url: pageIn(x.url, lang) })),
+          },
+          lang,
+        )
       }
       const hubs = r.countries
         .map((c) => DATA.countryHubs.find((h) => h.code === c.code))
         .filter(Boolean)
-        .map((h) => ({ country: h.name, url: h.url }))
-      return reply({
-        route: {
-          ...r,
-          category: DATA.categories[r.category] ?? r.category,
-          countries: r.countries.map((c) => c.name),
+        .map((h) => ({ country: countryIn(h, lang), url: pageIn(h.url, lang) }))
+      return reply(
+        {
+          route: {
+            ...r,
+            // The names and the page of the edition asked for; the facts and the texts are the atlas's own.
+            name: routeNameIn(r, lang),
+            from: placeIn(r.from, lang),
+            to: placeIn(r.to, lang),
+            category: categoryIn(r.category, lang),
+            duration: durationIn(r.duration, lang),
+            countries: r.countries.map((c) => countryIn(c, lang)),
+            url: pageIn(r.url, lang),
+          },
+          moreInCountry: hubs,
         },
-        moreInCountry: hubs,
-      })
+        lang,
+      )
     },
   )
 
@@ -358,13 +597,16 @@ function buildServer() {
         "The world's most famous train journeys in World Train Map's renown order (rank 1 = most famous: " +
         'Trans-Siberian, Glacier Express, Orient Express lineage, Shinkansen…), as compact facts with id and URL ' +
         'per route. Suited to bucket-list and "greatest train trips" questions.',
-      inputSchema: { limit: z.number().int().optional().describe('How many top-ranked routes. Default 25, max 100.') },
+      inputSchema: {
+        limit: z.number().int().optional().describe('How many top-ranked routes. Default 25, max 100.'),
+        lang: LANG_ARG(),
+      },
       annotations: hints('Most famous train routes'),
     },
-    async ({ limit }) => {
+    async ({ limit, lang = 'en' }) => {
       const n = clamp(limit, 1, 100, 25)
       const top = [...DATA.routes].sort(byFame).slice(0, n)
-      return reply({ routes: top.map((r) => ({ rank: r.fameRank, ...brief(r) })) })
+      return reply({ routes: top.map((r) => ({ rank: r.fameRank, ...brief(r, lang) })) }, lang)
     },
   )
 
@@ -373,22 +615,33 @@ function buildServer() {
     {
       title: 'Train routes in a country',
       description:
-        "Every atlas route crossing one country, sorted by renown, plus that country's worldtrainmap.com hub URL " +
-        'when it exists. An unrecognised country returns an error, not an empty list. Suited to "trains in X" ' +
+        `The atlas routes crossing one country, sorted by renown: the ${LIST_DEFAULT} best known by default, with the ` +
+        "total count, plus that country's worldtrainmap.com hub URL when it exists. An unrecognised country " +
+        'returns an error; a country the atlas has no route in returns an empty list. Suited to "trains in X" ' +
         'questions.',
-      inputSchema: { country: z.string().describe('Country name or 2-letter ISO code, e.g. "Japan" or "JP". Accent-insensitive; unambiguous partial names resolve.') },
+      inputSchema: {
+        country: z.string().describe('Country name in English, German or Japanese, or 2-letter ISO code, e.g. "Japan", "Schweiz", "日本" or "JP". Accent-insensitive; unambiguous partial names resolve.'),
+        limit: z.number().int().optional().describe(`Max routes returned. Default ${LIST_DEFAULT}, max ${LIST_MAX}.`),
+        lang: LANG_ARG(),
+      },
       annotations: hints('Train routes in a country'),
     },
-    async ({ country }) => {
-      const c = resolveCountry(country)
-      if (!c) return reply({ error: `Unknown country "${country}"` })
-      const routes = DATA.routes.filter((r) => r.countries.some((x) => x.code === c.code))
+    async ({ country, limit, lang = 'en' }) => {
+      const { c, error } = resolveCountry(country)
+      if (error) return reply({ error }, lang)
+      const routes = DATA.routes.filter((r) => r.countries.some((x) => x.code === c.code)).sort(byFame)
       const hub = DATA.countryHubs.find((h) => h.code === c.code)
-      return reply({
-        country: c.name,
-        ...(hub ? { countryPage: hub.url } : {}),
-        routes: [...routes].sort(byFame).map(brief),
-      })
+      const n = clamp(limit, 1, LIST_MAX, LIST_DEFAULT)
+      return reply(
+        {
+          country: countryIn(c, lang),
+          ...(hub ? { countryPage: pageIn(hub.url, lang) } : {}),
+          total: routes.length,
+          showing: Math.min(n, routes.length),
+          routes: routes.slice(0, n).map((r) => brief(r, lang)),
+        },
+        lang,
+      )
     },
   )
 
@@ -397,26 +650,37 @@ function buildServer() {
     {
       title: 'Night trains / sleepers',
       description:
-        'Sleeper routes from the atlas, sorted by renown: all of them by default, or only those starting or ' +
-        'ending in a given city, with the per-city night-train guide URL when one exists. Suited to overnight ' +
-        'and sleeper questions.',
-      inputSchema: { city: z.string().optional().describe('Optional city filter matched against route endpoints (accent-insensitive), e.g. "Vienna".') },
+        `Sleeper routes from the atlas, sorted by renown, with the total count: the ${LIST_DEFAULT} best known by ` +
+        'default, from the whole atlas or only those starting or ending in a given city, with the per-city ' +
+        'night-train guide URL when one exists. Suited to overnight and sleeper questions.',
+      inputSchema: {
+        city: z.string().optional().describe('Optional city filter matched against route endpoints (accent-insensitive), by its English, German or Japanese name, e.g. "Vienna", "Wien" or "ウィーン".'),
+        limit: z.number().int().optional().describe(`Max routes returned. Default ${LIST_DEFAULT}, max ${LIST_MAX}.`),
+        lang: LANG_ARG(),
+      },
       annotations: hints('Night trains / sleepers'),
     },
-    async ({ city }) => {
+    async ({ city, limit, lang = 'en' }) => {
       let routes = DATA.routes.filter((r) => r.category === 'night')
       const extra = {}
       if (city) {
         routes = routes.filter((r) => cityMatch(r.from, city) || cityMatch(r.to, city))
-        const pg = DATA.nightCityPages.find((p) => cityMatch(p.name, city) || cityMatch(city, p.name))
-        if (pg) extra.cityPage = pg.url
+        const pg = DATA.nightCityPages.find((p) => cityMatch(p.name, city) || namesPlace(city, p.name))
+        if (pg) extra.cityPage = pageIn(pg.url, lang)
       }
-      return reply({
-        ...(city ? { city } : {}),
-        ...extra,
-        allNightTrains: `${DATA.site.url}/night-trains/`,
-        routes: [...routes].sort(byFame).map(brief),
-      })
+      routes = [...routes].sort(byFame)
+      const n = clamp(limit, 1, LIST_MAX, LIST_DEFAULT)
+      return reply(
+        {
+          ...(city ? { city } : {}),
+          ...extra,
+          allNightTrains: pageIn(`${DATA.site.url}/night-trains/`, lang),
+          total: routes.length,
+          showing: Math.min(n, routes.length),
+          routes: routes.slice(0, n).map((r) => brief(r, lang)),
+        },
+        lang,
+      )
     },
   )
 
@@ -430,12 +694,13 @@ function buildServer() {
         'Direction-insensitive. Figures are sampled from public schedule data, not live times, so they are ' +
         'planning estimates. An uncovered pair returns an error.',
       inputSchema: {
-        from: z.string().describe('Origin city, e.g. "London". City name only, no station needed; accent-insensitive.'),
+        from: z.string().describe('Origin city by its English, German or Japanese name, e.g. "London", "Mailand" or "ミラノ". City name only, no station needed; accent-insensitive.'),
         to: z.string().describe('Destination city, e.g. "Paris".'),
+        lang: LANG_ARG(),
       },
       annotations: hints('City-to-city by train'),
     },
-    async ({ from, to }) => {
+    async ({ from, to, lang = 'en' }) => {
       const conn = DATA.connections.find(
         (c) =>
           (cityMatch(c.from, from) && cityMatch(c.to, to)) ||
@@ -447,29 +712,35 @@ function buildServer() {
           (cityMatch(r.from, to) && cityMatch(r.to, from)),
       )
       if (!conn && !corridor.length)
-        return reply({
-          error: `No ${from} → ${to} guide in the atlas (city-pair coverage is European).`,
-          tip: 'search_routes lists the routes that serve either city.',
-        })
+        return reply(
+          {
+            error: `No ${from} → ${to} guide in the atlas (city-pair coverage is European).`,
+            tip: 'search_routes lists the routes that serve either city.',
+          },
+          lang,
+        )
       const fmt = (min) => (min >= 60 ? `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m` : `${min} min`)
-      return reply({
-        ...(conn
-          ? {
-              journey: {
-                from: conn.from,
-                to: conn.to,
-                stations: `${conn.fromStation} → ${conn.toStation}`,
-                fastest: fmt(conn.fastestMin),
-                typical: fmt(conn.medianMin),
-                direct: conn.direct,
-                fewestChanges: conn.minTransfers,
-                operators: conn.operators,
-                guide: conn.url,
-              },
-            }
-          : {}),
-        ...(corridor.length ? { legendaryRoutesOnThisCorridor: corridor.map(brief) } : {}),
-      })
+      return reply(
+        {
+          ...(conn
+            ? {
+                journey: {
+                  from: placeIn(conn.from, lang),
+                  to: placeIn(conn.to, lang),
+                  stations: `${conn.fromStation} → ${conn.toStation}`,
+                  fastest: fmt(conn.fastestMin),
+                  typical: fmt(conn.medianMin),
+                  direct: conn.direct,
+                  fewestChanges: conn.minTransfers,
+                  operators: conn.operators,
+                  guide: pageIn(conn.url, lang),
+                },
+              }
+            : {}),
+          ...(corridor.length ? { legendaryRoutesOnThisCorridor: corridor.map((r) => brief(r, lang)) } : {}),
+        },
+        lang,
+      )
     },
   )
 
@@ -479,39 +750,46 @@ function buildServer() {
       title: 'Atlas coverage stats',
       description:
         'One-call snapshot of what the World Train Map atlas covers: total route count, countries, combined length ' +
-        'in km, the category list, number of city-pair guides, data snapshot date, and direct URLs to the main ' +
-        'browse pages (world map, all routes, Europe/USA maps, night trains, scenic, by-country, city-to-city). ' +
-        'Takes no parameters and returns no individual routes. Suited to questions about what the atlas covers ' +
-        'and to citing its totals.',
-      inputSchema: {},
+        'in km, the category list, number of city-pair guides, data snapshot date, direct URLs to the main ' +
+        'browse pages (world map, all routes, Europe/USA maps, night trains, scenic, by-country, city-to-city) and ' +
+        'the English, German and Japanese editions of the site. Returns no individual routes. Suited to questions ' +
+        'about what the atlas covers and to citing its totals.',
+      inputSchema: { lang: LANG_ARG() },
       annotations: hints('Atlas coverage stats'),
     },
-    async () =>
-      reply({
-        about: `${DATA.site.name}: ${DATA.site.tagline}`,
-        routes: DATA.stats.routes,
-        countries: DATA.stats.countries,
-        // Sum of every route's length — corridors shared by several routes
-        // count once PER ROUTE here; see lineKm for the physical network.
-        totalRouteKm: DATA.stats.totalKm,
-        // Deduplicated km of physical line (shared corridors counted once).
-        // Absent in the open-dataset fallback build, which has no geometry.
-        ...(DATA.stats.lineKm ? { lineKm: DATA.stats.lineKm } : {}),
-        categories: DATA.categories,
-        cityPairGuides: DATA.connections.length,
-        browse: {
-          interactiveMap: `${DATA.site.url}/`,
-          allRoutes: `${DATA.site.url}/routes/`,
-          europe: `${DATA.site.url}/europe-train-map/`,
-          usa: `${DATA.site.url}/usa-train-map/`,
-          nightTrains: `${DATA.site.url}/night-trains/`,
-          scenic: `${DATA.site.url}/scenic-train-routes/`,
-          luxury: `${DATA.site.url}/luxury-train-routes/`,
-          byCountry: `${DATA.site.url}/train-routes/`,
-          cityToCity: `${DATA.site.url}/trains/`,
+    async ({ lang = 'en' }) => {
+      const page = (path) => pageIn(`${DATA.site.url}${path}`, lang)
+      return reply(
+        {
+          about: `${DATA.site.name}: ${DATA.site.tagline}`,
+          routes: DATA.stats.routes,
+          countries: DATA.stats.countries,
+          // Sum of every route's length — corridors shared by several routes
+          // count once PER ROUTE here; see lineKm for the physical network.
+          totalRouteKm: DATA.stats.totalKm,
+          // Deduplicated km of physical line (shared corridors counted once).
+          // Absent in the open-dataset fallback build, which has no geometry.
+          ...(DATA.stats.lineKm ? { lineKm: DATA.stats.lineKm } : {}),
+          categories: Object.fromEntries(CATEGORY_KEYS.map((k) => [k, categoryIn(k, lang)])),
+          cityPairGuides: DATA.connections.length,
+          browse: {
+            interactiveMap: page('/'),
+            allRoutes: page('/routes/'),
+            europe: page('/europe-train-map/'),
+            usa: page('/usa-train-map/'),
+            nightTrains: page('/night-trains/'),
+            scenic: page('/scenic-train-routes/'),
+            luxury: page('/luxury-train-routes/'),
+            byCountry: page('/train-routes/'),
+            cityToCity: page('/trains/'),
+          },
+          // Since 1.2.0: the site's three editions, every page at the same path under each.
+          editions: { en: `${DATA.site.url}/`, de: `${DATA.site.url}/de/`, ja: `${DATA.site.url}/ja/` },
+          dataDate: DATA.generated,
         },
-        dataDate: DATA.generated,
-      }),
+        lang,
+      )
+    },
   )
 
   return server

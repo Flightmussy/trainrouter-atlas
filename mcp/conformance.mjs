@@ -9,7 +9,7 @@
  *   node mcp/conformance.mjs https://trainrouter.com/mcp  the address of the first registry entry
  *
  * Read only: the handshake, tools/list, one call of each tool and the error
- * paths, then the same for revision 2026-07-28. About 90 requests, 120 ms
+ * paths, then the same for revision 2026-07-28. About 150 requests, 120 ms
  * apart, so a rate limit is never what fails. Exits 1 if a check fails.
  *
  * The checks of revision 2026-07-28 are asked only of a server that answers
@@ -19,6 +19,14 @@
  * for the check of 1.1.1, that a tool description is a plain statement of
  * fact: Claude's Connectors Directory has the submitter confirm that tool
  * descriptions hold no instructions about model behaviour or other tools.
+ * And for the checks of 1.1.2: the two lists that had no bound return the 25
+ * best known routes by default and say how many there are in all, since the
+ * directory's policy asks a server to be frugal with tokens. And for those of
+ * 1.2.0: a place, a country or a route is found by its English, German or
+ * Japanese name, lang returns the names and the page links of that edition,
+ * and a country is found by name or code and never by a part of another name.
+ * The open data build has no German or Japanese names and says so in its
+ * instructions: the checks of those names are asked of the hosted server only.
  * Written 26 December 2026 after Movie Scene Map's probe of 5 November.
  */
 const URL_ = process.argv[2] || 'https://worldtrainmap.com/mcp'
@@ -89,6 +97,11 @@ const [major, minor, patch] = String(info.version ?? '0.0.0').split('.').map(Num
 const SINCE_1_1 = major > 1 || (major === 1 && minor >= 1)
 /** Plain fact tool descriptions, and the guidance in the instructions, are asked of 1.1.1 and later only. */
 const SINCE_1_1_1 = major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 1)))
+/** The three languages are asked of 1.2.0 and later only; the German and Japanese names of the hosted server only. */
+const SINCE_1_2 = major > 1 || (major === 1 && minor >= 2)
+const HOSTED = !instr.includes('open data build')
+/** The bound on the country list and the night train list is asked of 1.1.2 and later only. */
+const SINCE_1_1_2 = major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 2)))
 ok('serverInfo.name is worldtrainmap', info.name === 'worldtrainmap', `got ${info.name}`)
 ok('serverInfo.version is semver', /^\d+\.\d+\.\d+$/.test(info.version ?? ''), `got ${info.version}`)
 ok('capabilities declare tools', Boolean(first.json?.result?.capabilities?.tools))
@@ -141,6 +154,90 @@ for (const [name, [args, field]] of Object.entries(CALLS)) {
 }
 const glacier = parsed((await rpc('tools/call', { name: 'get_route', arguments: { id: 'glacier-express' } }, V0)).json?.result)
 ok('get_route gives the page of the route on worldtrainmap.com', glacier?.route?.url === 'https://worldtrainmap.com/routes/glacier-express/', `got ${glacier?.route?.url}`)
+
+// ── the two lists that had no bound (1.1.2) ─────────────────────────────────
+if (SINCE_1_1_2) {
+  for (const [name, args] of [['routes_in_country', { country: 'DE' }], ['night_trains', {}]]) {
+    const schema = tools.find((t) => t.name === name)?.inputSchema ?? {}
+    ok(`${name}: limit is an optional integer argument`, schema.properties?.limit?.type === 'integer' && !(schema.required ?? []).includes('limit'))
+    const plain = (await rpc('tools/call', { name, arguments: args }, V0)).json?.result
+    const d = parsed(plain)
+    const chars = (plain?.content?.[0]?.text ?? '').length
+    ok(`${name}: 25 routes by default, with the total, under 12,000 characters`, d?.showing === 25 && d?.routes?.length === 25 && d?.total > 25 && chars < 12000, `${d?.showing} of ${d?.total}, ${chars} characters`)
+    const all = parsed((await rpc('tools/call', { name, arguments: { ...args, limit: 200 } }, V0)).json?.result)
+    ok(`${name}: limit 200 returns the whole list, best known first`, all?.total === d?.total && all?.showing === Math.min(200, all?.total) && all?.routes?.length === all?.showing && JSON.stringify(all?.routes?.slice(0, 25)) === JSON.stringify(d?.routes), `${all?.showing} of ${all?.total}`)
+    const three = parsed((await rpc('tools/call', { name, arguments: { ...args, limit: 3 } }, V0)).json?.result)
+    ok(`${name}: limit 3 returns three`, three?.showing === 3 && three?.routes?.length === 3 && three?.total === d?.total)
+  }
+  const small = parsed((await rpc('tools/call', { name: 'routes_in_country', arguments: { country: 'CH', limit: 200 } }, V0)).json?.result)
+  ok('a list shorter than its limit says so (showing equals total)', small?.total > 0 && small?.showing === small?.total && small?.routes?.length === small?.total, `${small?.showing} of ${small?.total}`)
+} else console.log(`This server is ${info.version}: the checks of the bound on the two lists (1.1.2) are left out.`)
+
+// ── the three languages, and countries by name (1.2.0) ──────────────────────
+if (SINCE_1_2) {
+  const SITE = 'https://worldtrainmap.com'
+  const text = async (name, args) => (await rpc('tools/call', { name, arguments: args }, V0)).json?.result?.content?.[0]?.text
+  const callOf = async (name, args) => {
+    try {
+      return JSON.parse((await text(name, args)) ?? 'null')
+    } catch {
+      return null
+    }
+  }
+  ok('every tool takes lang, an optional argument of en, de and ja', tools.every((t) => JSON.stringify(t.inputSchema?.properties?.lang?.enum) === '["en","de","ja"]' && !(t.inputSchema.required ?? []).includes('lang')), tools.filter((t) => !t.inputSchema?.properties?.lang).map((t) => t.name).join())
+  ok('the instructions name the three editions and the lang argument', /German/.test(instr) && /Japanese/.test(instr) && instr.includes('/de') && instr.includes('/ja') && instr.includes('lang'))
+  for (const [name, args] of [['get_route', { id: 'glacier-express' }], ['famous_routes', { limit: 3 }], ['night_trains', { city: 'Vienna' }], ['atlas_stats', {}]]) {
+    const plain = await text(name, args)
+    ok(`${name}: lang en is the answer without lang, to the byte`, Boolean(plain) && plain === (await text(name, { ...args, lang: 'en' })))
+  }
+  for (const lang of ['de', 'ja']) {
+    const g = await callOf('get_route', { id: 'glacier-express', lang })
+    ok(`get_route in ${lang}: the page and the source are that edition's, the photo is not moved`, g?.route?.url === `${SITE}/${lang}/routes/glacier-express/` && String(g?.source).endsWith(`${SITE}/${lang}/`) && !String(g?.route?.photo ?? '').includes(`/${lang}/`), g?.route?.url)
+    const list = await callOf('routes_in_country', { country: 'CH', lang, limit: 3 })
+    ok(`routes_in_country in ${lang}: every link is that edition's`, list?.routes?.length === 3 && list.routes.every((r) => r.url.startsWith(`${SITE}/${lang}/routes/`)) && (!list.countryPage || list.countryPage.startsWith(`${SITE}/${lang}/train-routes/`)))
+    const stats = await callOf('atlas_stats', { lang })
+    ok(`atlas_stats in ${lang}: the browse pages are that edition's and the three editions are named`, Object.values(stats?.browse ?? { none: '' }).every((u) => u.startsWith(`${SITE}/${lang}/`)) && stats?.editions?.en === `${SITE}/` && stats?.editions?.de === `${SITE}/de/` && stats?.editions?.ja === `${SITE}/ja/`)
+  }
+  const badLang = await rpc('tools/call', { name: 'atlas_stats', arguments: { lang: 'fr' } }, V0)
+  ok('a language the site is not published in is a tool error that names the three', badLang.json?.result?.isError === true && /"de"/.test(badLang.json.result.content?.[0]?.text ?? ''))
+  // Countries: by code or by name, never by a part of another name.
+  const country = async (c) => callOf('routes_in_country', { country: c, limit: 1 })
+  for (const [asked, name] of [['UK', 'United Kingdom'], ['USA', 'United States'], ['Turkey', 'Türkiye'], ['Czech Republic', 'Czechia'], ['gb', 'United Kingdom']]) {
+    const c = await country(asked)
+    ok(`"${asked}" is ${name}`, c?.country === name && c?.total > 0, c?.country ?? c?.error)
+  }
+  const congo = await country('Congo')
+  ok('a partial name that fits two countries is an error that names both', /CD/.test(congo?.error ?? '') && /CG/.test(congo?.error ?? '') && congo?.routes === undefined, congo?.error ?? congo?.country)
+  for (const asked of ['a', 'Ind', 'XX']) {
+    const c = await country(asked)
+    ok(`"${asked}" is no country`, /Unknown country/.test(c?.error ?? '') && c?.routes === undefined, c?.country ?? c?.error)
+  }
+  if (!HOSTED) console.log('This is the open data build: the checks of German and Japanese names are left out.')
+  else {
+    const niger = await country('Niger')
+    ok('a country without routes is known and returns an empty list ("Niger" is not Nigeria)', niger?.country === 'Niger' && niger?.total === 0 && niger?.routes?.length === 0 && !niger?.error, niger?.country ?? niger?.error)
+    const totals = {}
+    for (const c of ['Germany', 'Deutschland', 'ドイツ', 'Japan', '日本', 'Schweiz', 'Switzerland']) totals[c] = (await country(c))?.total
+    ok('a country is found by its German and its Japanese name', totals.Germany > 0 && totals.Deutschland === totals.Germany && totals['ドイツ'] === totals.Germany && totals['日本'] === totals.Japan && totals.Schweiz === totals.Switzerland, JSON.stringify(totals))
+    const vienna = {}
+    for (const c of ['Vienna', 'Wien', 'ウィーン']) vienna[c] = await callOf('night_trains', { city: c })
+    ok('a city is found by its German and its Japanese name', vienna.Vienna?.total > 0 && vienna.Wien?.total === vienna.Vienna.total && vienna['ウィーン']?.total === vienna.Vienna.total && vienna.Wien?.cityPage === vienna.Vienna.cityPage, [vienna.Vienna?.total, vienna.Wien?.total, vienna['ウィーン']?.total].join(' '))
+    const pairDe = await callOf('city_pair', { from: 'München', to: 'Wien', lang: 'de' })
+    ok('city_pair reads German names and answers in German', pairDe?.journey?.from === 'München' && pairDe?.journey?.to === 'Wien' && pairDe?.journey?.guide === `${SITE}/de/trains/munich-to-vienna/`, pairDe?.error ?? pairDe?.journey?.guide)
+    const pairJa = await callOf('city_pair', { from: 'ロンドン', to: 'パリ', lang: 'ja' })
+    ok('city_pair reads Japanese names and answers in Japanese', pairJa?.journey?.from === 'ロンドン' && pairJa?.journey?.guide === `${SITE}/ja/trains/london-to-paris/`, pairJa?.error ?? pairJa?.journey?.guide)
+    const searchDe = await callOf('search_routes', { query: 'Transsibirische Eisenbahn', lang: 'de', limit: 1 })
+    const de1 = searchDe?.routes?.[0]
+    ok('a route is found by its German name, and answered with its German names', de1?.id === 'trans-siberian' && de1?.name === 'Transsibirische Eisenbahn' && de1?.from === 'Moskau' && de1?.category === 'Nachtzug' && de1?.countries?.[0] === 'Russland' && de1?.url === `${SITE}/de/routes/trans-siberian/`, JSON.stringify(de1 ?? searchDe?.error ?? null).slice(0, 140))
+    const searchJa = await callOf('search_routes', { query: 'シベリア鉄道', lang: 'ja', limit: 1 })
+    const ja1 = searchJa?.routes?.[0]
+    ok('a route is found by its Japanese name, and answered with its Japanese names', ja1?.id === 'trans-siberian' && ja1?.name === 'シベリア鉄道' && ja1?.from === 'モスクワ' && ja1?.category === '夜行列車' && ja1?.url === `${SITE}/ja/routes/trans-siberian/`, JSON.stringify(ja1 ?? searchJa?.error ?? null).slice(0, 140))
+    const tokyo = await callOf('search_routes', { query: '東京', limit: 1 })
+    ok('a Japanese query finds routes, answered in English when no lang is given', tokyo?.matches > 0 && tokyo.routes[0].url.startsWith(`${SITE}/routes/`), String(tokyo?.matches))
+    const paris = await callOf('night_trains', { city: 'バリ' })
+    ok('a Japanese city name is compared whole: バリ is neither パリ nor the start of バリャドリッド', paris?.total === 0 && (await callOf('night_trains', { city: 'パリ' }))?.total > 0, String(paris?.total))
+  }
+} else console.log(`This server is ${info.version}: the checks of the three languages (1.2.0) are left out.`)
 
 // ── error paths ─────────────────────────────────────────────────────────────
 const bad = await rpc('tools/call', { name: 'get_route', arguments: {} }, V0)

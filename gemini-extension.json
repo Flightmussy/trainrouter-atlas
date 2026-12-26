@@ -1,6 +1,6 @@
 {
   "name": "worldtrainmap",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Passenger train routes worldwide from World Train Map: route facts, night trains by city, journey times between European cities. Seven read only tools, no key.",
   "mcpServers": {
     "worldtrainmap": {

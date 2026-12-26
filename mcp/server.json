@@ -3,7 +3,7 @@
   "name": "com.worldtrainmap/atlas",
   "title": "World Train Map",
   "description": "World Train Map as MCP tools: notable train routes worldwide, night trains, journey times.",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "websiteUrl": "https://worldtrainmap.com/mcp-server/",
   "icons": [
     {
