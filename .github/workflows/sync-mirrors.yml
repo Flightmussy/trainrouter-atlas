@@ -73,7 +73,10 @@ jobs:
           # The kaggle CLI exits 0 even on server-side errors — fail loudly.
           # ("Error while trying to load upload info" is a known benign CLI
           #  warning on newer server responses; uploads still succeed.)
-          if echo "$OUT" | grep -vi "load upload info" | grep -qi "error"; then
+          # A token that Kaggle no longer accepts prints its sign in help and
+          # still exits 0 (seen on 26 December 2026: the job read "success" and
+          # nothing was uploaded), so that text fails the job as well.
+          if echo "$OUT" | grep -vi "load upload info" | grep -qiE "error|authentication required"; then
             echo "::error::Kaggle push failed (see output above)"
             exit 1
           fi
